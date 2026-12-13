@@ -1,0 +1,26 @@
+name: Verify Wendao
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  game:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run generate && npm test && npm run test:load
+      - run: docker compose -f compose.prod.yml up -d --build --wait
+      - run: npx playwright install --with-deps chromium && npm run test:browser
+      - run: node tests/live.mjs
+      - if: failure()
+        run: docker compose -f compose.prod.yml logs --tail=100
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save wendao-web wendao-server wendao-migrate | gzip > images.tar.gz
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with: {name: wendao, path: images.tar.gz}

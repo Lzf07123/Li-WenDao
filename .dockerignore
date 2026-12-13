@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+*.log
+*.dump
+coverage/
+screenshots/
+.DS_Store
+.git
+docs
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+.github
+*.zip

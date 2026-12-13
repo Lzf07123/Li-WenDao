@@ -1,0 +1,50 @@
+{
+  "name": "wendao",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.14"
+  },
+  "scripts": {
+    "dev:web": "vite apps/web --configLoader runner --host 0.0.0.0",
+    "dev:server": "tsx watch apps/server/src/index.ts",
+    "generate": "prisma generate",
+    "migrate": "prisma migrate deploy",
+    "build:web": "vite build apps/web",
+    "build:server": "esbuild apps/server/src/index.ts --bundle --platform=node --packages=external --format=esm --outfile=dist/index.mjs",
+    "build": "npm run check && npm run build:server && npm run build:web",
+    "check": "vue-tsc --noEmit",
+    "start": "node dist/index.mjs",
+    "test": "vitest run",
+    "test:browser": "node tests/browser.mjs",
+    "test:load": "tsx tests/bench.ts"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.8.0",
+    "@prisma/client": "7.8.0",
+    "pg": "^8.16.3",
+    "fastify": "^5.6.2",
+    "socket.io": "^4.8.1",
+    "prisma": "7.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@vitejs/plugin-vue": "^6.0.1",
+    "esbuild": "^0.27.2",
+    "lucide-vue-next": "^0.562.0",
+    "phaser": "3.90.0",
+    "playwright": "^1.57.0",
+    "socket.io-client": "^4.8.1",
+    "tsx": "^4.21.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0",
+    "vitest": "^4.0.16",
+    "vue": "^3.5.26",
+    "vue-tsc": "^3.2.1"
+  }
+}

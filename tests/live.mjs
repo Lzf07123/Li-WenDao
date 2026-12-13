@@ -1,0 +1,81 @@
+// Real-clock LAN smoke test. No admin interface or shortened game timers.
+import { io } from 'socket.io-client'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import assert from 'node:assert/strict'
+
+const clients = []
+const send = async (s, ...args) => assert.equal(await s.timeout(5000).emitWithAck(...args), undefined)
+const deadline = setTimeout(() => {
+  console.error('Match timed out')
+  process.exit(1)
+}, 330000)
+try {
+  let code, host
+  for (let i = 0; i < 4; i++) {
+    const s = io(process.env.BASE_URL ?? 'http://127.0.0.1:3000', {
+      auth: { key: randomBytes(24).toString('hex') }
+    })
+    clients.push(s)
+    const [id] = await once(s, 'welcome')
+    let ticket = 0,
+      second = -1
+    const name = '试炼' + i
+    if (i === 0) {
+      host = s
+      s.on('room:state', (r) => {
+        if (r) code = r.code
+      })
+      await send(s, 'room:create', { name })
+    } else {
+      await send(s, 'room:join', { name, code })
+      await send(s, 'room:ready', true)
+    }
+    s.on('game:snapshot', (f) => {
+      const p = f.players.find((p) => p.id === id)
+      const a = f.time * 0.49 + (Math.PI * i) / 2
+      const boss = f.enemies.find((e) => e.kind === 4)
+      const target = f.players.find((h) => !h.hp && h.online)
+      let x = Math.cos(a),
+        y = Math.sin(a)
+      if (target || (boss && Math.hypot(p.x - boss.x, p.y - boss.y) > 170)) {
+        const to = target ?? boss
+        x = to.x - p.x
+        y = to.y - p.y
+      }
+      s.emit('player:input', { x, y })
+      if (p.hp && f.options.length && ticket !== f.ticket) {
+        ticket = f.ticket
+        s.emit('skill:choose', { art: f.options[0], ticket }, (err) => {
+          if (err) ticket = 0
+        })
+      }
+      if (!i && second !== Math.floor(f.time / 30)) {
+        second = Math.floor(f.time / 30)
+        console.log(
+          Math.floor(f.time) + 's',
+          f.players.map((h) => 'lv' + h.lv + '/hp' + h.hp),
+          f.enemies.length + ' enemies',
+          boss?.hp ?? ''
+        )
+      }
+    })
+  }
+  const results = Promise.all(clients.map((s) => once(s, 'game:result')))
+  await send(host, 'game:start')
+  const all = await results
+  const r = all[0][0]
+  assert.equal(r.team.length, 4)
+  for (const [a] of all) assert.deepEqual(a, r)
+  console.log('Settlement', r.won, r.seconds, r.reason)
+  const history = await host.timeout(5000).emitWithAck('history')
+  assert.equal(history[0].id, r.id)
+  await send(host, 'game:again')
+  for (const s of clients.slice(1)) await send(s, 'room:ready', true)
+  await send(host, 'game:start')
+  console.log('Persistence and rematch OK')
+  for (const s of clients) await send(s, 'room:leave')
+} finally {
+  clearTimeout(deadline)
+  clients.forEach((s) => s.disconnect())
+}

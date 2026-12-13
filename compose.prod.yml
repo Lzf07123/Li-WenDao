@@ -1,0 +1,40 @@
+name: wendao
+x-db: &db
+  DATABASE_URL: postgresql://wendao:${POSTGRES_PASSWORD:-wendao_dev}@postgres:5432/wendao
+x-build: &build
+  context: .
+  dockerfile: deploy/docker/Dockerfile
+services:
+  postgres:
+    extends: {file: compose.yml, service: postgres}
+    restart: unless-stopped
+  migrate:
+    build: {<<: *build, target: server}
+    environment: *db
+    command: npm run migrate
+    depends_on:
+      postgres: {condition: service_healthy}
+  server:
+    build: {<<: *build, target: server}
+    environment: *db
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(+!r.ok))"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  web:
+    build: {<<: *build, target: web}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD","wget","-Y","off","-q","--spider","http://127.0.0.1:5173/"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  gateway:
+    extends: {file: compose.yml, service: gateway}
+    restart: unless-stopped
+volumes:
+  data:

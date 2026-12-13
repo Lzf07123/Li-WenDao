@@ -1,0 +1,462 @@
+import {
+  active,
+  DURATION,
+  EDGE,
+  evolved,
+  evolutions,
+  keys,
+  MID,
+  mobs,
+  pace,
+  RATE,
+  SIZE,
+  type Art,
+  type Evo
+} from '../game-config'
+import type { Body, Effect, Frame, Levels, Member, Orb, Pt, Result, Stats, Unit, Zone } from '../protocol'
+
+const dt = 1 / RATE
+export const clamp = (x: number) => Math.max(EDGE, Math.min(SIZE - EDGE, x))
+const pos = ({ x, y }: Pt) => ({ x, y })
+const rounded = ({ x, y }: Pt) => ({ x: Math.round(x), y: Math.round(y) })
+const dist = (a: Pt, b: Pt) => Math.hypot(b.x - a.x, b.y - a.y)
+const zero = () => ({ x: 0, y: 0 })
+function towards(p: Pt, q: Pt, s: number) {
+  const k = Math.min(1, s / (dist(p, q) || 1))
+  p.x += (q.x - p.x) * k
+  p.y += (q.y - p.y) * k
+}
+type Hero = Body & {
+  dir: Pt
+  inv: number
+  loot: (Orb & { xp: number })[]
+  cool: Levels
+  options: Art[]
+  ticket: number
+  departed: boolean
+}
+type Enemy = Unit & {
+  cool: number
+  chill: number
+  burn: number
+  nextBurn: number
+  owner?: Hero
+}
+type Missile = Orb & { dir: Pt; expire: number }
+const levels = () => Object.fromEntries(keys.map((k) => [k, 0])) as Levels
+export function hero(m: Member, n: number): Hero {
+  const angle = (m.slot * Math.PI) / 2,
+    radius = n > 1 ? 50 : 0
+  return {
+    id: m.id,
+    name: m.name,
+    slot: m.slot,
+    online: true,
+    x: MID + radius * Math.cos(angle),
+    y: MID + radius * Math.sin(angle),
+    dir: zero(),
+    hp: 120,
+    max: 120,
+    lv: 1,
+    need: 3,
+    xp: 0,
+    inv: 0,
+    safe: false,
+    loot: [],
+    rescue: 0,
+    departed: false,
+    damage: 0,
+    taken: 0,
+    saves: 0,
+    kills: 0,
+    skills: { ...levels(), sword: 1 },
+    cool: levels(),
+    options: [],
+    ticket: 0,
+    pending: 0
+  }
+}
+function stats({ id, name, slot, lv, skills, kills, damage, taken, saves }: Hero): Stats {
+  return { id, name, slot, lv, skills: { ...skills }, kills, damage, taken, saves }
+}
+function publicBody(p: Hero): Body {
+  const { hp, max, online, xp, need, pending, rescue, safe } = p
+  return { ...stats(p), ...rounded(p), hp, max, online, xp, need, pending, rescue, safe }
+}
+export function offer(p: Hero, random: () => number) {
+  if (!p.pending || p.options.length) return
+  p.ticket++
+  const count = active.filter((k) => p.skills[k]).length
+  const pool = keys.filter((k) => p.skills[k] < 5 && (!active.includes(k) || count < 4 || p.skills[k]))
+  for (const k of evolved) {
+    if (p.skills[k] === 5 && p.skills[evolutions[k][1]] >= 3) p.options.push(k)
+  }
+  if (p.lv <= 3 && !p.options.length) {
+    const a = pool.filter((k) => active.includes(k))
+    if (a.length) p.options.push(...pool.splice(pool.indexOf(a[Math.floor(random() * a.length)]), 1))
+  }
+  while (pool.length && p.options.length < 3)
+    p.options.push(...pool.splice(Math.floor(random() * pool.length), 1))
+  if (!p.options.length) {
+    p.pending = 0
+    p.hp = Math.min(p.hp + 30, p.max)
+  }
+}
+export function choose(p: Hero, art: Art, ticket: number, random: () => number) {
+  if (!p.online || !p.hp || !p.pending || p.ticket !== ticket || !p.options.includes(art)) return false
+  p.skills[art]++
+  if (art === 'life') {
+    p.max += 25
+    p.hp = Math.min(p.max, p.hp + 40)
+  }
+  p.pending--
+  p.options = []
+  offer(p, random)
+  return true
+}
+export class Battle {
+  heroes: Hero[]
+  enemies: Enemy[] = []
+  shots: Missile[] = []
+  zones: Zone[] = []
+  fx: Effect[] = []
+  result?: Result
+  private serial = 0
+  private spawnIn = 0
+  private boss?: Enemy
+  private pattern = 0
+  ticks = 0
+  get time() {
+    return this.ticks / RATE
+  }
+  constructor(
+    public id: string,
+    members: Member[],
+    private random: () => number = Math.random
+  ) {
+    this.heroes = members.map((m) => hero(m, members.length))
+    for (let i = 0; i < 4 * members.length; i++) this.spawn(i % members.length, 0, 105 + this.random() * 172)
+  }
+  input(p: Hero, { x, y }: Pt) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    const len = Math.max(1, Math.hypot(x, y))
+    p.dir = { x: x / len, y: y / len }
+  }
+  select(p: Hero, k: Art, ticket: number) {
+    return choose(p, k, ticket, this.random)
+  }
+  spawn(index: number, kind: number, distance = 435) {
+    const p = this.heroes[index]
+    let x = 0,
+      y = 0
+    for (let i = 0; i < 20; i++) {
+      const angle = this.random() * Math.PI * 2
+      x = clamp(p.x + Math.cos(angle) * distance)
+      y = clamp(p.y + Math.sin(angle) * distance)
+      if (this.heroes.every((h) => !h.hp || dist({ x, y }, h) > Math.min(distance * 0.8, 225))) break
+    }
+    const n = this.heroes.length
+    const max = Math.round(
+      mobs[kind].hp *
+        (kind === 4 ? 1 + (n - 1) * 1.3 : (1 + 0.17 * (n - 1)) * (1 + Math.floor(this.time / 60) * 0.38))
+    )
+    const e: Enemy = {
+      id: ++this.serial,
+      x,
+      y,
+      kind,
+      hp: max,
+      max,
+      ice: false,
+      fire: false,
+      cool: 1,
+      chill: 0,
+      burn: 0,
+      nextBurn: 0
+    }
+    this.enemies.push(e)
+    return e
+  }
+  private hurt(p: Hero, amount: number) {
+    if (p.inv > 0 || p.hp <= 0) return
+    p.inv = 0.62
+    p.taken += Math.min(p.hp, amount)
+    p.hp = Math.max(0, p.hp - amount)
+    this.fx.push({ ...pos(p), kind: 'hurt', value: amount })
+  }
+  private hit(p: Hero, e: Enemy, base: number, kind?: Art) {
+    if (e.hp <= 0) return
+    const crit = this.random() < 0.04 + 0.08 * p.skills.crit
+    const amount = Math.min(e.hp, Math.round(base * (1 + 0.15 * p.skills.power) * (crit ? 2 : 1)))
+    p.damage += amount
+    e.hp -= amount
+    if (kind) this.fx.push({ kind, ...pos(e), from: pos(p), value: amount, crit })
+    if (e.hp > 0) return
+    p.kills++
+    this.fx.push({ kind: 'kill', ...pos(e) })
+    if (e.kind === 4) return
+    for (const h of this.heroes) {
+      if (h.departed) continue
+      // Drops are private. Coalesce crowded piles and bound long unattended trails.
+      let orb = h.loot.find((o) => dist(o, e) < 24)
+      if (!orb) {
+        orb = { ...pos(e), id: ++this.serial, xp: 0 }
+        if (h.loot.length >= 110) orb.xp = h.loot.shift()!.xp
+        h.loot.push(orb)
+      }
+      orb.xp += e.kind === 3 ? 5 : 1
+    }
+  }
+  private cast(p: Hero) {
+    const l = p.skills
+    for (const k of active) {
+      const lv = l[k]
+      if (!lv) continue
+      p.cool[k] -= dt * (1 + 0.12 * l.haste)
+      if (p.cool[k] > 0) continue
+      const r =
+        k === 'ice'
+          ? 128 + lv * 21
+          : k === 'guard'
+            ? 77 + lv * 6
+            : k === 'yin'
+              ? 101 + lv * 14
+              : k === 'sword'
+                ? 198 + 16 * lv
+                : 355
+      const targets = this.enemies.filter((e) => e.hp > 0 && dist(e, p) <= r + mobs[e.kind].r)
+      if (!targets.length) {
+        p.cool[k] = 0.08
+        continue
+      }
+      targets.sort((a, b) => dist(p, a) - dist(p, b))
+      const first = targets[0]
+      if (k === 'sword') {
+        p.cool[k] = 0.47
+        const count = lv === 6 ? 6 : Math.ceil(lv / 2)
+        for (let i = 0; i < count; i++) {
+          const e = targets[i % targets.length]
+          this.hit(p, e, 14 + lv * 5, 'sword')
+        }
+      } else if (k === 'thunder') {
+        p.cool[k] = 1.45
+        for (const e of targets.slice(0, lv === 6 ? 9 : lv + 1))
+          this.hit(p, e, lv === 6 ? 162 : 31 + lv * 10, k)
+      } else if (k === 'fire') {
+        p.cool[k] = 1.65
+        const size = lv === 6 ? 210 : 82 + 12 * lv
+        this.fx.push({ kind: k, ...pos(first), r: size, from: pos(p) })
+        for (const e of this.enemies)
+          if (dist(e, first) <= size) {
+            this.hit(p, e, 19 + lv * 7)
+            e.burn = this.time + 2.05
+            e.owner = p
+            e.nextBurn = this.time + 0.5
+          }
+      } else {
+        p.cool[k] = k === 'guard' ? 0.36 : k === 'yin' ? 0.7 : 2.3
+        this.fx.push({ kind: k, ...pos(p), r })
+        for (const e of targets) {
+          if (k === 'ice') e.chill = this.time + 1.7
+          this.hit(p, e, k === 'guard' ? 6 + lv * 3 : k === 'ice' ? 19 + lv * 9 : 9 + lv * 5)
+        }
+      }
+    }
+  }
+  private updateHero(p: Hero) {
+    p.inv = Math.max(0, p.inv - dt)
+    p.safe = p.inv > 0
+    if (!p.online) return
+    if (!p.hp) {
+      const helper = this.heroes.find((h) => h.online && h.hp > 0 && dist(h, p) < 87)
+      p.rescue = helper ? p.rescue + dt : 0
+      if (helper && p.rescue >= 3 - 1e-8) {
+        p.hp = Math.ceil(p.max * 0.4)
+        p.inv = 2
+        p.rescue = 0
+        helper.saves++
+        this.fx.push({ kind: 'heal', ...pos(p) })
+      }
+      return
+    }
+    const d = dt * pace(p.skills.speed)
+    p.x = clamp(p.x + d * p.dir.x)
+    p.y = clamp(p.y + d * p.dir.y)
+    p.loot = p.loot.filter((o) => {
+      if (dist(o, p) > 113 + p.skills.magnet * 40) return true
+      towards(o, p, dt * 500)
+      if (dist(o, p) > 16) return true
+      p.xp += o.xp
+      return false
+    })
+    while (p.xp >= p.need) {
+      p.xp -= p.need
+      p.lv++
+      p.need = 2 + Math.ceil(p.lv * (1 + 0.65 * (this.heroes.length - 1)))
+      p.pending++
+      p.hp = Math.min(p.max, p.hp + 4)
+    }
+    offer(p, this.random)
+    this.cast(p)
+  }
+  private shoot(e: Enemy, p: Hero, offset: number) {
+    const a = Math.atan2(p.y - e.y, p.x - e.x) + offset
+    this.shots.push({
+      id: ++this.serial,
+      ...pos(e),
+      dir: { x: Math.cos(a) * 156, y: Math.sin(a) * 156 },
+      expire: this.time + 4
+    })
+  }
+  private bossAttack(e: Enemy, p: Hero, alive: Hero[]) {
+    e.cool = e.hp > e.max / 2 ? 2.5 : 1.85
+    const until = this.time + 1.2
+    switch (this.pattern++ % 4) {
+      case 0:
+        for (const h of alive) this.zones.push({ kind: 'bolt', ...pos(h), r: 82, until })
+        break
+      case 1:
+        for (let i = -3; i <= 3; i++) this.shoot(e, p, 0.24 * i)
+        break
+      case 2:
+        this.zones.push({ kind: 'dash', ...pos(p), from: pos(e), r: 57, until })
+        break
+      case 3:
+        for (let i = 0; i < 4 + alive.length; i++) this.spawn(this.heroes.indexOf(p), 1, 270)
+    }
+  }
+  private updateEnemies(alive: Hero[]) {
+    const grid = new Map<number, Enemy[]>()
+    for (const e of this.enemies) {
+      if (!e.hp) continue
+      e.ice = e.chill > this.time
+      e.fire = e.burn > this.time
+      if (e.fire && e.owner && this.time >= e.nextBurn) {
+        e.nextBurn += 0.5
+        const l = e.owner.skills.fire
+        this.hit(e.owner, e, l === 6 ? 30 : 5 + 2 * l)
+        if (!e.hp) continue
+      }
+      const spec = mobs[e.kind]
+      const target = alive.reduce((a, b) => (dist(e, a) < dist(e, b) ? a : b))
+      const d = dist(e, target)
+      e.cool -= dt
+      const rooting = e.kind === 4 && this.zones.some((z) => z.kind === 'dash')
+      if (!rooting && d > (e.kind === 2 ? 230 : spec.r + 6))
+        towards(e, target, dt * spec.speed * (e.ice ? 0.38 : 1))
+      if (d < spec.r + 14) this.hurt(target, spec.hit)
+      if (e.kind === 2 && e.cool <= 0 && d < 340) {
+        e.cool = 3
+        this.shoot(e, target, 0)
+      }
+      if (e.kind === 4 && e.cool <= 0) this.bossAttack(e, target, alive)
+      // Avoid a quadratic mob separation pass when hordes converge.
+      const cell = Math.floor(e.x / 64) + Math.floor(e.y / 64) * 64
+      if (e.kind !== 4) {
+        for (const offset of [-65, -64, -63, -1, 0, 1, 63, 64, 65]) {
+          const group = grid.get(cell + offset)
+          if (group)
+            for (const q of group) {
+              const length = dist(e, q)
+              if (length > 32) continue
+              const force = ((32 - length) * 0.14) / (length || 1)
+              e.x += (e.x - q.x || 0.02) * force
+              e.y += (e.y - q.y) * force
+            }
+        }
+        e.x = clamp(e.x)
+        e.y = clamp(e.y)
+      }
+      if (!grid.has(cell)) grid.set(cell, [])
+      grid.get(cell)!.push(e)
+    }
+    this.enemies = this.enemies.filter((e) => e.hp)
+    this.shots = this.shots.filter((s) => {
+      s.x += s.dir.x * dt
+      s.y += s.dir.y * dt
+      const victim = alive.find((p) => dist(p, s) < 21)
+      if (victim) this.hurt(victim, 12)
+      return !victim && s.expire > this.time
+    })
+    this.zones = this.zones.filter((z) => {
+      if (z.until > this.time) return true
+      if (z.from && this.boss) Object.assign(this.boss, pos(z))
+      for (const h of alive) {
+        let closest: Pt = z
+        if (z.from) {
+          const dx = z.x - z.from.x,
+            dy = z.y - z.from.y
+          const t = Math.max(
+            0,
+            Math.min(1, ((h.x - z.from.x) * dx + (h.y - z.from.y) * dy) / (dx * dx + dy * dy || 1))
+          )
+          closest = { x: z.from.x + dx * t, y: z.from.y + dy * t }
+        }
+        if (dist(h, closest) < z.r + 10) this.hurt(h, 28)
+      }
+      this.fx.push({ kind: 'strike', ...pos(z), r: z.r })
+      return false
+    })
+  }
+  private end(won: boolean, reason: string) {
+    this.result = {
+      id: this.id,
+      won,
+      reason,
+      at: new Date().toISOString(),
+      seconds: Math.floor(this.time),
+      team: this.heroes.map(stats)
+    }
+  }
+  step() {
+    if (this.result) return
+    if (this.ticks % 2 === 0) this.fx = []
+    this.ticks++
+    for (const p of this.heroes) this.updateHero(p)
+    const alive = this.heroes.filter((h) => h.hp && h.online)
+    if (alive.length) {
+      this.spawnIn -= dt
+      const stage = Math.floor(this.time / 60)
+      const n = this.heroes.length
+      const pick = () => this.heroes.indexOf(alive[Math.floor(this.random() * alive.length)])
+      if (this.time >= 240 && !this.boss) this.boss = this.spawn(pick(), 4, 310)
+      if (this.spawnIn <= 0 && this.enemies.length < 150) {
+        const a = this.random()
+        const k = stage >= 3 && a < 0.11 ? 3 : stage >= 2 && a < 0.23 ? 2 : stage >= 1 && a < 0.61 ? 1 : 0
+        this.spawn(pick(), k)
+        this.spawnIn =
+          1 / ((1.95 + 0.85 * Math.min(3, stage)) * (1 + 0.52 * (n - 1)) * (this.boss ? 0.45 : 1))
+      }
+      this.updateEnemies(alive)
+    }
+    if (this.boss && !this.boss.hp) this.end(true, '斩灭青鳞蛟王')
+    else if (!this.heroes.some((h) => h.hp && !h.departed)) this.end(false, '全队倒下')
+    else if (this.ticks >= DURATION * RATE) this.end(false, '天劫降临，时限已至')
+  }
+  shared() {
+    return {
+      time: this.time,
+      players: this.heroes.map(publicBody),
+      fx: this.fx,
+      zones: this.zones,
+      shots: this.shots.map((s) => ({ id: s.id, ...rounded(s) })),
+      enemies: this.enemies.map((e) => ({
+        id: e.id,
+        ...rounded(e),
+        kind: e.kind,
+        hp: e.hp,
+        max: e.max,
+        ice: e.ice,
+        fire: e.fire
+      }))
+    }
+  }
+  frame(p: Hero, common = this.shared()): Frame {
+    return {
+      ...common,
+      drops: p.loot.map((o) => ({ id: o.id, ...rounded(o) })),
+      options: p.options,
+      ticket: p.ticket
+    }
+  }
+}

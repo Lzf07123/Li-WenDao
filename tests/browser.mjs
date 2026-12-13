@@ -1,0 +1,90 @@
+import { chromium } from 'playwright'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync } from 'node:fs'
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+  args: ['--disable-dev-shm-usage']
+})
+const errors = []
+const url = process.env.BASE_URL ?? 'http://127.0.0.1:3000'
+mkdirSync('screenshots', { recursive: true })
+const snap = (p, name) => p.screenshot({ path: 'screenshots/' + name + '.png' })
+const button = (p, name) => p.getByRole('button', { name, exact: true }).click()
+async function visit(i) {
+  const mobile = i === 1
+  const page = await browser.newPage({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1366, height: 768 },
+    hasTouch: mobile,
+    isMobile: mobile
+  })
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.setDefaultTimeout(15000)
+  await page.goto(url)
+  await page.getByText('已连接').waitFor()
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await Promise.all(
+      ['/art/dusk.webp', '/art/sprites.webp'].map((src) => {
+        const i = new Image()
+        i.src = src
+        return i.decode()
+      })
+    )
+  })
+  if (i < 2) await snap(page, mobile ? 'mobile' : 'menu')
+  await page.getByLabel('道号', { exact: true }).fill(['云中客', '竹间月', '听雨客', '江上雪'][i])
+  return page
+}
+try {
+  const pages = await Promise.all([0, 1, 2, 3].map(visit))
+  const [host, mobile] = pages
+  await button(host, '玩法指南')
+  await button(host, '查阅功法图鉴')
+  await host.getByText(/进化为/).waitFor()
+  await snap(host, 'manual')
+  await button(host, '关闭')
+  await button(host, '多人组队')
+  await button(host, '创建房间')
+  const code = await host.locator('.copy strong').innerText()
+  for (const p of pages.slice(1)) {
+    await button(p, '多人组队')
+    await p.getByLabel('房间码', { exact: true }).fill(code)
+    await button(p, '加入房间')
+    await button(p, '准备就绪')
+  }
+  await host.locator('.seat.empty').waitFor({ state: 'detached' })
+  await snap(host, 'lobby')
+  await button(host, '进入秘境')
+  for (const p of pages) await p.locator('.field canvas').waitFor()
+  await host.keyboard.down('KeyA')
+  await mobile.touchscreen.tap(100, 500)
+  await mobile.mouse.move(78, 600)
+  await mobile.mouse.down()
+  await mobile.mouse.move(150, 602)
+  await host.waitForTimeout(1600)
+  await host.keyboard.up('KeyA')
+  await mobile.mouse.up()
+  await snap(host, 'battle')
+  await snap(mobile, 'touch')
+  assert.equal(await host.locator('.team').count(), 3)
+  await mobile.reload()
+  await mobile.locator('.field canvas').waitFor()
+  await host.locator('.team:nth-of-type(4)').waitFor()
+  await host.waitForTimeout(1200)
+  await snap(mobile, 'rejoin')
+  for (const p of pages) {
+    await button(p, '退出秘境')
+    await button(p, '确认退出')
+    await p.getByText('单人修炼').waitFor()
+  }
+  await button(host, '单人修炼')
+  await host.locator('canvas').waitFor()
+  await host.waitForTimeout(2000)
+  await snap(host, 'solo')
+  await button(host, '退出秘境')
+  await button(host, '确认退出')
+  assert.deepEqual(errors, [])
+  console.log('Desktop + touch + 4-player room + gameplay + refresh + solo passed')
+} finally {
+  await browser.close()
+}

@@ -1,0 +1,65 @@
+import type { Art } from '../game-config'
+export type Pt = { x: number; y: number }
+export type Member = { id: string; name: string; slot: number; online: boolean; ready: boolean }
+export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
+export type Levels = Record<Art, number>
+export type Stats = Pick<Member, 'id' | 'name' | 'slot'> & {
+  damage: number
+  kills: number
+  taken: number
+  saves: number
+  lv: number
+  skills: Levels
+}
+export type Result = { id: string; won: boolean; reason: string; seconds: number; team: Stats[]; at: string }
+export type Body = Stats &
+  Pt & {
+    hp: number
+    max: number
+    online: boolean
+    xp: number
+    need: number
+    pending: number
+    rescue: number
+    safe: boolean
+  }
+export type Unit = Pt & { id: number; kind: number; hp: number; max: number; ice: boolean; fire: boolean }
+export type Orb = Pt & { id: number }
+export type Zone = Pt & { r: number; until: number; kind: 'bolt' | 'dash'; from?: Pt }
+export type Effect = Pt & {
+  kind: Art | 'kill' | 'hurt' | 'heal' | 'strike'
+  r?: number
+  from?: Pt
+  value?: number
+  crit?: boolean
+}
+export type Frame = {
+  time: number
+  players: Body[]
+  enemies: Unit[]
+  shots: Orb[]
+  drops: Orb[]
+  zones: Zone[]
+  fx: Effect[]
+  options: Art[]
+  ticket: number
+}
+export type Reply = (error?: string) => void
+export interface Requests {
+  'room:create': (args: { name: string; solo?: boolean }, ack: Reply) => void
+  'room:join': (args: { code: string; name: string }, ack: Reply) => void
+  'room:leave': (ack: Reply) => void
+  'room:ready': (ready: boolean, ack: Reply) => void
+  'game:start': (ack: Reply) => void
+  'game:again': (ack: Reply) => void
+  'player:input': (move: Pt) => void
+  'skill:choose': (args: { art: Art; ticket: number }, ack: Reply) => void
+  history: (ack: (rows: Result[]) => void) => void
+}
+export interface Notices {
+  welcome: (id: string) => void
+  'room:state': (room: Room | null) => void
+  'game:snapshot': (frame: Frame) => void
+  'game:result': (result: Result) => void
+  notice: (message: string) => void
+}

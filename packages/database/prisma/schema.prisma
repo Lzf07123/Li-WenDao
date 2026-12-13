@@ -1,0 +1,33 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Cultivator {
+  id       String   @id
+  name     String
+  created  DateTime @default(now())
+  records  Record[]
+}
+
+model Battle {
+  id       String   @id
+  at       DateTime @default(now())
+  won      Boolean
+  reason   String
+  seconds  Int
+  records  Record[]
+}
+
+model Record {
+  battleId String
+  playerId String
+  battle   Battle @relation(fields: [battleId], references: [id])
+  player   Cultivator @relation(fields: [playerId], references: [id])
+  stats    Json
+  @@id([battleId, playerId])
+  @@index([playerId])
+}

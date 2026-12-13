@@ -1,0 +1,426 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  Swords,
+  UsersRound,
+  ScrollText,
+  BookOpen,
+  Dices,
+  Volume2,
+  VolumeX,
+  Settings,
+  Maximize,
+  Minimize,
+  CircleHelp,
+  X,
+  Check,
+  Copy,
+  UserRound,
+  Plus,
+  DoorOpen,
+  ChevronRight,
+  Feather,
+  Crown,
+  Signal,
+  ArrowLeft,
+  TriangleAlert
+} from 'lucide-vue-next'
+import {
+  active,
+  arts,
+  clock,
+  evolutions,
+  keys,
+  label,
+  tints,
+  type Art,
+  type Evo
+} from '../../../packages/game-config'
+import {
+  room,
+  self,
+  online,
+  host,
+  member,
+  send,
+  result,
+  message,
+  history,
+  toast,
+  loadHistory,
+  busy
+} from './session'
+import Arena from './Arena.vue'
+import { audio, sound } from './sound'
+
+type Page = 'party' | 'manual' | 'help' | 'settings' | 'history' | 'quit' | ''
+const page = ref<Page>(''),
+  code = ref(''),
+  name = ref<string>(localStorage.wdName ?? '云中客')
+const volume = ref(Number(localStorage.wdVol ?? 40)),
+  muted = ref(localStorage.wdMute === 'yes')
+const detail = ref(localStorage.wdDetail !== 'off'),
+  motion = ref(localStorage.wdMotion !== 'off')
+const playing = computed(() => room.value?.phase === 'play')
+const lobby = computed(() => room.value?.phase === 'lobby')
+const fs = ref(false),
+  selected = ref<Art>('sword')
+const evolution = computed(() => evolutions[selected.value as Evo])
+const allReady = computed(() => room.value?.members.every((m) => m.ready && m.online))
+const seats = computed(() => [0, 1, 2, 3].map((i) => room.value?.members.find((m) => m.slot === i)))
+const pages = {
+  party: '多人组队',
+  manual: '功法图鉴',
+  help: '玩法指南',
+  history: '历练记录',
+  quit: '退出秘境',
+  settings: '游戏设置'
+}
+const motes = Array.from({ length: 44 }, (_, i) => ({
+  left: ((i * 71) % 101) + '%',
+  top: ((i * 43) % 97) + '%',
+  animationDelay: -i * 0.81 + 's',
+  animationDuration: 5 + (i % 8) + 's'
+}))
+
+function unlock() {
+  audio(muted.value ? 0 : volume.value)
+}
+function fullscreen() {
+  const a = document.fullscreenElement
+    ? document.exitFullscreen()
+    : document.documentElement.requestFullscreen?.()
+  if (!a) toast('当前浏览器不支持全屏')
+  else a.catch(() => toast('浏览器未开启全屏权限'))
+}
+function roll() {
+  const pool = [
+    '听雨客',
+    '竹间月',
+    '青衣剑仙',
+    '风陵渡',
+    '闲云鹤',
+    '谢无尘',
+    '江上雪',
+    '小飞鸿',
+    '叶知秋',
+    '归山客',
+    '月下仙',
+    '洛长风',
+    '云中客'
+  ].filter((n) => n !== name.value)
+  name.value = pool[Math.floor(Math.random() * pool.length)]
+}
+function submit(action: 'solo' | 'join' | 'host' | 'party') {
+  const id = name.value.trim()
+  if (!id) return toast('请先写下道号')
+  localStorage.wdName = id
+  if (action === 'party') {
+    page.value = 'party'
+    return
+  }
+  if (action === 'join') {
+    if (!/^\d{6}$/.test(code.value)) return toast('请输入六位房间码')
+    send('room:join', { name: id, code: code.value })
+  } else send('room:create', { name: id, solo: action === 'solo' })
+}
+async function copyRoom() {
+  try {
+    const text = room.value!.code
+    if (navigator.clipboard) await navigator.clipboard.writeText(text)
+    else {
+      const el = document.createElement('textarea')
+      el.value = text
+      document.body.append(el)
+      el.select()
+      const ok = document.execCommand('copy')
+      el.remove()
+      if (!ok) throw Error()
+    }
+    toast('房间码已复制')
+  } catch {
+    toast('请手动复制房间码')
+  }
+}
+function showHistory(){
+  loadHistory()
+  page.value = 'history'
+}
+function escape() {
+  if (page.value) {
+    page.value = ''
+    return
+  }
+  if (playing.value) page.value = 'quit'
+}
+watch([muted, volume, detail, motion], () => {
+  localStorage.wdMute = muted.value ? 'yes' : 'no'
+  localStorage.wdVol = volume.value
+  localStorage.wdDetail = detail.value ? 'on' : 'off'
+  localStorage.wdMotion = motion.value ? 'on' : 'off'
+  unlock()
+})
+watch(
+  () => room.value?.phase,
+  () => {
+    page.value = ''
+    code.value = ''
+  }
+)
+onMounted(() => {
+  window.setTimeout(() => {
+    import('./field').catch(() => {})
+  }, 1300)
+  document.addEventListener('pointerdown', unlock, { once: true })
+  document.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('button')) sound('tap')
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') escape()
+  })
+  document.addEventListener('fullscreenchange', () => (fs.value = !!document.fullscreenElement))
+})
+</script>
+
+<template>
+  <main :class="{ playing, still: !motion }">
+    <template v-if="!playing">
+      <div class="scene"></div>
+      <div class="lights" v-if="motion"><i v-for="(style, n) in motes" :key="n" :style="style" /></div>
+      <div v-if="room" class="shade"></div>
+    </template>
+    <Arena v-else :detail="detail" :motion="motion" :covered="!!page" @exit="page = 'quit'" />
+
+    <nav class="tools" aria-label="游戏控制">
+      <button class="disc" v-if="!playing" aria-label="玩法指南" title="玩法指南" @click="page = 'help'">
+        <CircleHelp />
+      </button>
+      <button
+        class="disc"
+        :aria-label="muted ? '开启声音' : '静音'"
+        :title="muted ? '开启声音' : '静音'"
+        @click="muted = !muted"
+      >
+        <VolumeX v-if="muted" /><Volume2 v-else />
+      </button>
+      <button class="disc" aria-label="游戏设置" title="游戏设置" @click="page = 'settings'">
+        <Settings />
+      </button>
+    </nav>
+    <footer v-if="!playing">
+      <div class="status">
+        <Signal :class="online ? 'green' : 'red'" :size="16" />{{ online ? '已连接' : '连接中…' }}<b /> v0.5.0
+      </div>
+      <button class="disc" title="全屏切换" aria-label="全屏切换" @click="fullscreen">
+        <Minimize v-if="fs" /><Maximize v-else />
+      </button>
+    </footer>
+
+    <section class="menu" v-if="!room" aria-label="主菜单">
+      <div class="logo">
+        <h1 aria-label="问道 天劫">
+          <span>问</span><span>道</span><em>天<br />劫</em>
+        </h1>
+        <div class="ornament" aria-hidden="true">
+          <svg viewBox="0 0 340 26" fill="none" stroke="currentColor">
+            <g id="flourish">
+              <path
+                d="M2 13L115 12 124 6 143 6 150 13 142 20 130 20 126 17 132 13 147 13M103 13L113 18H121M114 12L122 12 126 9 129 12H140"
+              />
+              <path d="M87 13l6-3 6 3-6 3zM153 13l5-3 5 3-5 3z" fill="currentColor" />
+            </g>
+            <use href="#flourish" transform="translate(340) scale(-1 1)" />
+            <path d="M160 13L170 3 180 13 170 23Z" />
+            <path d="M165 13L170 7 175 13 170 19Z" fill="currentColor" />
+          </svg>
+        </div>
+      </div>
+      <div class="actions">
+        <div class="identity">
+          <label for="nickname"><Feather />道号</label>
+          <input
+            id="nickname"
+            aria-label="道号"
+            placeholder="输入道号"
+            maxlength="10"
+            v-model="name"
+            autocomplete="off"
+            @focus="($event.target as HTMLInputElement).select()"
+            @keyup.enter="submit('solo')"
+          />
+          <button title="随机道号" aria-label="随机道号" @click="roll"><Dices /></button>
+        </div>
+        <button class="banner gold" :disabled="busy" @click="submit('solo')"><Swords />单人修炼</button>
+        <button class="banner" :disabled="busy" @click="submit('party')"><UsersRound />多人组队</button>
+        <div class="links">
+          <button @click="page = 'manual'"><BookOpen />功法图鉴</button><i />
+          <button
+            @click="showHistory"
+          >
+            <ScrollText />历练记录
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel lobby" v-else-if="lobby">
+      <button class="back" aria-label="离开房间" @click="send('room:leave')"><ArrowLeft /></button>
+      <h2>青云竹海</h2>
+      <button class="copy" @click="copyRoom">
+        房间码 <strong>{{ room.code }}</strong
+        ><Copy :size="18" />
+      </button>
+      <div class="seats">
+        <div v-for="(s, i) in seats" :key="i" class="seat" :class="{ empty: !s }">
+          <template v-if="s">
+            <div class="avatar" :class="'a' + i"></div>
+            <span :style="{ color: tints[i] }">{{ s.name }}{{ s.id === self ? ' (我)' : '' }}</span>
+            <Crown v-if="room.host === s.id" :size="18" />
+            <small :class="{ green: s.ready }">{{
+              !s.online ? '重连中' : s.ready ? '已准备' : '未准备'
+            }}</small>
+          </template>
+          <template v-else><UserRound :size="20" />等待道友加入</template>
+        </div>
+      </div>
+      <p class="hint">将房间码告诉同一局域网的道友，最多四人同行</p>
+      <button v-if="host" class="banner gold" @click="send('game:start')" :disabled="!allReady">
+        <Swords />{{ allReady ? '进入秘境' : '等待准备' }}
+      </button>
+      <button v-else class="banner gold" @click="send('room:ready', !member?.ready)">
+        <Check />{{ member?.ready ? '取消准备' : '准备就绪' }}
+      </button>
+      <button class="text" @click="send('room:leave')">离开房间</button>
+    </section>
+
+    <section class="panel results" v-else-if="result">
+      <h2>{{ result.won ? '渡劫成功' : '渡劫失败' }}</h2>
+      <p class="hint">{{ result.reason }} · 青云竹海 · {{ clock(result.seconds) }}</p>
+      <div v-for="p in result.team" :key="p.id" class="record">
+        <div class="row">
+          <strong :style="{ color: tints[p.slot] }">{{ p.name }} {{ p.id === self ? '(我)' : '' }}</strong
+          >境界 {{ p.lv }} 重
+        </div>
+        <div class="spaced">
+          <span>伤害 {{ p.damage }}</span
+          ><span>击杀 {{ p.kills }}</span
+          ><span>承伤 {{ p.taken }}</span
+          ><span>救援 {{ p.saves }}</span>
+        </div>
+        <small>{{
+          keys
+            .filter((k) => p.skills[k])
+            .map((k) => label(k, p.skills[k]) + ' ' + p.skills[k])
+            .join(' · ')
+        }}</small>
+      </div>
+      <button class="banner gold" v-if="host" @click="send('game:again')">
+        {{ room.members.length === 1 ? '再来一局' : '返回房间' }}
+      </button>
+      <p v-else class="hint">等待房主召集下一场试炼</p>
+      <button class="text" @click="send('room:leave')">返回主菜单</button>
+    </section>
+
+    <div v-if="page" class="overlay" @click.self="page = ''">
+      <section role="dialog" aria-modal="true" :aria-label="pages[page]" class="panel" :class="page">
+        <button class="close" aria-label="关闭" @click="page = ''"><X /></button>
+        <h2>{{ pages[page] }}</h2>
+        <template v-if="page === 'party'">
+          <p class="hint">青云竹海 · 1 至 4 人 · 五分钟渡劫</p>
+          <button class="banner gold" @click="submit('host')"><Plus />创建房间</button>
+          <div class="separator">或输入房间码加入</div>
+          <input
+            class="code"
+            v-model="code"
+            placeholder="六位房间码"
+            aria-label="房间码"
+            maxlength="6"
+            inputmode="numeric"
+            @keyup.enter="submit('join')"
+          />
+          <button class="banner" @click="submit('join')"><DoorOpen />加入房间</button>
+        </template>
+        <template v-if="page === 'help'">
+          <h3>一 · 入道</h3>
+          <p>用方向键或 WASD 移动，触屏拖动摇杆。靠近妖兽自动出招，留意地面的红色天雷预警。</p>
+          <h3>二 · 突破</h3>
+          <p>
+            靠近青色灵气自动拾取。突破时点击功法或按 1、2、3
+            选取，最多兼修四种主动功法。战斗不会暂停，可以收起稍后再选。
+          </p>
+          <h3>三 · 同行</h3>
+          <p>同一局域网内创建房间，分享六位房间码。灵气与功法各自独立。靠近倒地道友三秒即可救援。</p>
+          <h3>四 · 渡劫</h3>
+          <p>第四分钟青鳞蛟王现身，在五分钟时限内斩灭妖王。全队倒下或超时则挑战失败。</p>
+          <button class="text" @click="page = 'manual'">查阅功法图鉴 <ChevronRight :size="16" /></button>
+        </template>
+        <template v-if="page === 'manual'">
+          <h3>主动功法 · 最多四种</h3>
+          <div class="library">
+            <button v-for="k in active" :key="k" :class="{ selected: k === selected }" @click="selected = k">
+              <b :style="{ color: arts[k][3] }">{{ arts[k][2] }}</b
+              >{{ arts[k][0] }}
+            </button>
+          </div>
+          <h3>被动功法 · 最多六种</h3>
+          <div class="library">
+            <button
+              v-for="k in keys.slice(6)"
+              :key="k"
+              :class="{ selected: k === selected }"
+              @click="selected = k"
+            >
+              <b :style="{ color: arts[k][3] }">{{ arts[k][2] }}</b
+              >{{ arts[k][0] }}
+            </button>
+          </div>
+          <div class="record">
+            <strong>{{ arts[selected][0] }}</strong>
+            <p>{{ arts[selected][1] }}</p>
+            <small v-if="evolution"
+              >进化为「{{ evolution[0] }}」· 本功法五重 + {{ arts[evolution[1]][0] }}三重<br />{{
+                evolution[2]
+              }}</small
+            >
+            <small v-else>最高五重</small>
+          </div>
+        </template>
+        <template v-if="page === 'settings'">
+          <label class="row"
+            >游戏声音<input type="checkbox" v-model="muted" :true-value="false" :false-value="true"
+          /></label>
+          <label class="row"
+            >音量 <input type="range" min="0" max="100" v-model.number="volume" /> {{ volume }}%</label
+          >
+          <label class="row">显示伤害数字<input type="checkbox" v-model="detail" /></label>
+          <label class="row">环境动效<input type="checkbox" v-model="motion" /></label>
+          <button class="row" @click="fullscreen">全屏显示 <Maximize :size="18" /></button>
+          <p v-if="playing" class="hint">对局仍在进行中</p>
+          <button class="banner gold" @click="page = ''">完成</button>
+        </template>
+        <template v-if="page === 'history'">
+          <p class="hint">当前浏览器最近二十场历练</p>
+          <div class="blank" v-if="!history.length">
+            <ScrollText :size="48" />暂无历练记录<small>完成一次渡劫后，战绩将在此留存。</small>
+          </div>
+          <div v-for="r in history" :key="r.id" class="record">
+            <div class="row">
+              <strong :class="r.won ? 'green' : ''">{{ r.won ? '渡劫成功' : '渡劫失败' }}</strong
+              ><small>{{ new Date(r.at).toLocaleString('zh-CN') }}</small>
+            </div>
+            青云竹海 · {{ r.team.length }}人 · {{ clock(r.seconds) }} · 击杀
+            {{ r.team.find((m) => m.id === self)?.kills }}
+          </div>
+        </template>
+        <template v-if="page === 'quit'">
+          <p class="hint">离开本局后将无法重新加入，战斗仍在继续。</p>
+          <button class="banner gold" @click="page = ''">继续战斗</button>
+          <button class="text" @click="send('room:leave')">确认退出</button>
+        </template>
+      </section>
+    </div>
+    <div class="toast" v-if="message || (!online && room)">
+      <TriangleAlert :size="17" />{{ message || '连接中断，正在尝试重连…' }}
+    </div>
+  </main>
+</template>
