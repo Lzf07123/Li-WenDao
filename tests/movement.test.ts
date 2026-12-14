@@ -1,10 +1,40 @@
 import { describe, expect, it } from 'vitest'
+import { direction, dragStick, stickRadius } from '../apps/web/src/controls'
 import { Movement } from '../apps/web/src/movement'
 import { EDGE, MID, RATE, SIZE, pace } from '../packages/game-config'
 import { demo } from './fixture'
 
 const right = { x: 1, y: 0 }
 const stop = { x: 0, y: 0 }
+
+describe('移动输入', () => {
+  it('反向键后按优先，松开恢复之前的按键，另一根轴保持独立', () => {
+    const keys = new Set(['KeyD', 'ArrowLeft'])
+    expect(direction(keys, stop)).toEqual({ x: -1, y: 0 })
+    keys.add('KeyW')
+    keys.add('ArrowDown')
+    const diagonal = direction(keys, stop)
+    expect(diagonal.x).toBeCloseTo(-Math.SQRT1_2)
+    expect(diagonal.y).toBeCloseTo(Math.SQRT1_2)
+    keys.delete('ArrowLeft')
+    keys.delete('ArrowDown')
+    expect(direction(keys, stop).x).toBeCloseTo(Math.SQRT1_2)
+    expect(direction(keys, stop).y).toBeCloseTo(-Math.SQRT1_2)
+    keys.clear()
+    expect(direction(keys, stop)).toEqual(stop)
+  })
+
+  it('长拖后回拨只需越过摇杆半径，轻推保留幅度', () => {
+    const start = { x: 80, y: 560 }
+    const forward = dragStick(start, 205, 560)
+    expect(forward.joy).toEqual(right)
+    expect(forward.base.x).toBe(205 - stickRadius)
+    expect(dragStick(forward.base, 155, 560).joy.x).toBeLessThan(0)
+    const half = dragStick(start, 80, 560 - stickRadius / 2)
+    expect(half.base).toEqual(start)
+    expect(direction(new Set(), half.joy)).toEqual({ x: 0, y: -0.5 })
+  })
+})
 
 describe('战场移动显示', () => {
   it.each([30, 60, 120])('%i Hz 匀速移动时，快照晚一帧到达也不会周期性减速', (fps) => {
@@ -166,23 +196,54 @@ describe('战场移动显示', () => {
     }
   })
 
-  it('停步后平滑消除与服务器的位置差，过期的移动输入不会继续生效', () => {
+  it.each([30, 60, 120])('%i Hz 松手当帧停住，迟到的移动快照和一步内的误差不会拖动镜头', (fps) => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const motion = new Movement()
+    const player = frame.players[0]
+    motion.update(0, frame, player, right)
+    motion.update(100, frame, player, right)
+    const stopped = { ...motion.local! }
+    for (let i = 1; i <= fps; i++) {
+      const now = 100 + (i * 1000) / fps
+      const tick = 2 * Math.floor(((now - 50) * RATE) / 2000)
+      const p = { ...player, x: MID + Math.min(4, tick) * (pace(0) / RATE) }
+      motion.update(now, { ...frame, time: tick / RATE, players: [p] }, p, stop)
+      expect(motion.local).toEqual(stopped)
+    }
+  })
+
+  it('直角转弯不沿旧方向滑动，反向第一帧按新方向全速移动', () => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const motion = new Movement()
+    const p = frame.players[0]
+    motion.update(0, frame, p, right)
+    motion.update(50, frame, p, right)
+    const corner = motion.local!.x
+    const late = { ...p, x: MID + 12 }
+    const moving = { ...frame, time: 2 / RATE, players: [late] }
+    for (const t of [70, 90, 110]) {
+      motion.update(t, moving, late, { x: 0, y: -1 })
+      expect(motion.local!.x).toBe(corner)
+    }
+    const y = motion.local!.y
+    motion.update(130, moving, late, { x: 0, y: 1 })
+    expect(motion.local!.y - y).toBeCloseTo(pace(0) * 0.02)
+  })
+
+  it('停下时忽略单个过时位置，连续快照确认较大偏差后回到服务器位置', () => {
     const game = demo()
     const frame = game.frame(game.heroes[0])
     const p = frame.players[0]
     const motion = new Movement()
     motion.update(0, frame, p, right)
-    motion.update(50, frame, p, right)
-    let x = motion.local!.x
-    expect(x).toBeGreaterThan(p.x)
-    for (let i = 1; i <= 10; i++) {
-      const time = (i * 2) / RATE
-      motion.update(time * 1000, { ...frame, time }, p, stop)
-      expect(motion.local!.x).toBeLessThan(x)
-      expect(motion.local!.x).toBeGreaterThan(p.x)
-      x = motion.local!.x
-    }
-    expect(x - p.x).toBeLessThan(0.05)
+    motion.update(100, frame, p, right)
+    const x = motion.local!.x
+    motion.update(120, { ...frame, time: 2 / RATE }, p, stop)
+    expect(motion.local!.x).toBe(x)
+    motion.update(180, { ...frame, time: 4 / RATE }, p, stop)
+    expect(motion.local!.x).toBe(p.x)
   })
 
   it('根据摇杆幅度、移速和实际帧间隔立即转向与停步，不修改快照', () => {

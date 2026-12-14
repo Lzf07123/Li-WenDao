@@ -16,6 +16,7 @@ import {
   type Evo
 } from '../../../packages/game-config'
 import { frame, me, self, send, move, toast } from './session'
+import { direction, dragStick, stickRadius } from './controls'
 const props = defineProps<{ detail: boolean; motion: boolean; covered: boolean }>()
 defineEmits<{ exit: [] }>()
 const field = ref<HTMLElement>()
@@ -44,28 +45,28 @@ function choose(k: Art) {
 const joy = ref({ x: 0, y: 0 }),
   base = ref<{ x: number; y: number }>()
 const down = new Set<string>()
+const input = () => direction(down, joy.value)
 let pointer = -1,
-  sentJoy = joy.value,
-  nextDrag = 0,
-  timer: number,
+  sent = input(),
+  sentAt = -Infinity,
+  timer: number | undefined,
   dispose: (() => void) | undefined,
   finished = false
-function direction() {
-  const x =
-    joy.value.x +
-    Number(down.has('KeyD') || down.has('ArrowRight')) -
-    Number(down.has('KeyA') || down.has('ArrowLeft'))
-  const y =
-    joy.value.y +
-    Number(down.has('KeyS') || down.has('ArrowDown')) -
-    Number(down.has('KeyW') || down.has('ArrowUp'))
-  const n = Math.max(1, Math.hypot(x, y))
-  return { x: x / n, y: y / n }
-}
-function update() {
-  const d = direction()
-  sentJoy = joy.value
-  move(d.x, d.y)
+function update(dragging = false) {
+  const d = input()
+  const changed = d.x !== sent.x || d.y !== sent.y
+  const now = performance.now()
+  clearTimeout(timer)
+  // 同向微调合并到一个逻辑步内。起步、急转、松手和键盘输入直接发送。
+  const wait = sentAt + 1000 / RATE - now
+  if (dragging && wait > 0 && d.x * sent.x + d.y * sent.y > 0) {
+    timer = window.setTimeout(update, wait)
+    return
+  }
+  if (changed || d.x || d.y) move(d.x, d.y, changed)
+  sent = d
+  sentAt = now
+  if (d.x || d.y) timer = window.setTimeout(update, 50)
 }
 function key(e: KeyboardEvent) {
   if (e.repeat || props.covered) return
@@ -82,23 +83,15 @@ function key(e: KeyboardEvent) {
 function start(e: PointerEvent) {
   if (pointer !== -1) return
   pointer = e.pointerId
-  nextDrag = 0
   ;(e.currentTarget as HTMLElement).setPointerCapture(pointer)
   base.value = { x: e.clientX, y: e.clientY }
 }
 function drag(e: PointerEvent) {
   if (e.pointerId !== pointer || !base.value) return
-  const x = e.clientX - base.value.x,
-    y = e.clientY - base.value.y
-  const n = Math.max(38, Math.hypot(x, y))
-  joy.value = { x: x / n, y: y / n }
-  // 起步和明显转向立即上报，连续拖动的额外包最多每个逻辑步一次。
-  const now = performance.now()
-  const change = Math.hypot(joy.value.x - sentJoy.x, joy.value.y - sentJoy.y)
-  if (now >= nextDrag && change && (change >= 0.5 || (!sentJoy.x && !sentJoy.y))) {
-    nextDrag = now + 1000 / RATE
-    update()
-  }
+  const next = dragStick(base.value, e.clientX, e.clientY)
+  base.value = next.base
+  joy.value = next.joy
+  update(true)
 }
 function end(e?: PointerEvent) {
   if (e && e.pointerId !== pointer) return
@@ -116,14 +109,13 @@ onMounted(async () => {
   window.addEventListener('blur', clear)
   window.addEventListener('keydown', key)
   window.addEventListener('keyup', key)
-  timer = window.setInterval(update, 50)
   try {
     const { mount } = await import('./field')
     if (finished) return
     dispose = mount(field.value!, {
       frame: () => frame.value,
       me: () => me.value,
-      dir: direction,
+      dir: input,
       details: () => props.detail,
       motion: () => props.motion
     })
@@ -137,7 +129,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', clear)
   window.removeEventListener('keydown', key)
   window.removeEventListener('keyup', key)
-  clearInterval(timer)
   clear()
   dispose?.()
 })
@@ -159,7 +150,7 @@ onBeforeUnmount(() => {
         :class="{ dragging: base }"
         :style="base ? { left: base.x + 'px', top: base.y + 'px' } : {}"
       >
-        <i :style="{ transform: 'translate(' + joy.x * 37 + 'px,' + joy.y * 37 + 'px)' }" />
+        <i :style="{ transform: `translate(${joy.x * stickRadius}px, ${joy.y * stickRadius}px)` }" />
       </div>
     </div>
     <div v-if="loading" class="load">正在进入青云竹海…</div>
