@@ -52,7 +52,7 @@
 | --- | --- |
 | 战斗、功法、数值 | 用 [fixture.ts](tests/fixture.ts) 的固定种子在 [game.test.ts](tests/game.test.ts) 覆盖边界和整局结果。影响每帧计算或快照大小时运行 `npm run test:load`，比较 tick 耗时与每人流量。 |
 | 房间、重连、协议 | 在 [service.test.ts](tests/service.test.ts) 使用注入的内存存储，验证房间隔离、权限、断线恢复和过期释放。 |
-| 界面、输入、渲染 | [movement.test.ts](tests/movement.test.ts) 验证不同刷新率和快照延迟下的逐帧位移。首次用 `npx playwright install chromium` 准备浏览器。启动网关后运行 `npm run test:browser`，检查桌面和触控截图。Phaser 性能用 `node tests/render.mjs` 单独采样，无需网关。 |
+| 界面、输入、渲染 | [movement.test.ts](tests/movement.test.ts) 验证不同刷新率和快照延迟下的逐帧位移、转向和停步。首次用 `npx playwright install chromium` 准备浏览器。启动网关后运行 `npm run test:browser`，检查桌面和触控截图。用 `node tests/render.mjs` 单独采样角色往返移动时的 Phaser 渲染性能，无需网关。 |
 | 结算、持久化、端到端联机 | 在隔离测试环境运行 `node tests/live.mjs`。它会用四名玩家跑一局、写入战绩并校验再战，耗时约五分钟。该脚本和浏览器联测均可通过 `BASE_URL` 指定网关。 |
 | 仅文档 | 检查相对链接、命令与配置是否一致，复核差异和空白字符。 |
 

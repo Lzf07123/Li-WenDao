@@ -187,7 +187,7 @@ export function mount(parent: HTMLElement, source: Paint) {
         this.units.set(id, img)
       }
       const local = this.movement.local
-      const target = input && local ? local : body
+      const target = input && local ? local : 'online' in body ? this.movement.teammate(body) : body
       const k = input ? 1 : this.movement.blend
       const dx = target.x - img.x,
         dy = target.y - img.y

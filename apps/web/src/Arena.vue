@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { LogOut, Swords, ChevronsUp, ChevronDown, CircleArrowUp, Compass } from 'lucide-vue-next'
 import {
   DURATION,
+  RATE,
   keys,
   arts,
   evolutions,
@@ -44,6 +45,8 @@ const joy = ref({ x: 0, y: 0 }),
   base = ref<{ x: number; y: number }>()
 const down = new Set<string>()
 let pointer = -1,
+  sentJoy = joy.value,
+  nextDrag = 0,
   timer: number,
   dispose: (() => void) | undefined,
   finished = false
@@ -61,6 +64,7 @@ function direction() {
 }
 function update() {
   const d = direction()
+  sentJoy = joy.value
   move(d.x, d.y)
 }
 function key(e: KeyboardEvent) {
@@ -78,6 +82,7 @@ function key(e: KeyboardEvent) {
 function start(e: PointerEvent) {
   if (pointer !== -1) return
   pointer = e.pointerId
+  nextDrag = 0
   ;(e.currentTarget as HTMLElement).setPointerCapture(pointer)
   base.value = { x: e.clientX, y: e.clientY }
 }
@@ -87,6 +92,13 @@ function drag(e: PointerEvent) {
     y = e.clientY - base.value.y
   const n = Math.max(38, Math.hypot(x, y))
   joy.value = { x: x / n, y: y / n }
+  // 起步和明显转向立即上报，连续拖动的额外包最多每个逻辑步一次。
+  const now = performance.now()
+  const change = Math.hypot(joy.value.x - sentJoy.x, joy.value.y - sentJoy.y)
+  if (now >= nextDrag && change && (change >= 0.5 || (!sentJoy.x && !sentJoy.y))) {
+    nextDrag = now + 1000 / RATE
+    update()
+  }
 }
 function end(e?: PointerEvent) {
   if (e && e.pointerId !== pointer) return
