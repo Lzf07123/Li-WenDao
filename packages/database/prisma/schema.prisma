@@ -11,6 +11,14 @@ model Cultivator {
   name     String
   created  DateTime @default(now())
   records  Record[]
+  account  Account?
+}
+
+model Account {
+  playerId String     @id
+  player   Cultivator @relation(fields: [playerId], references: [id])
+  keyHash  String     @unique
+  created  DateTime   @default(now())
 }
 
 model Battle {

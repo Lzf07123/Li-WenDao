@@ -1,0 +1,6 @@
+CREATE TABLE "Account" (
+  "playerId" TEXT PRIMARY KEY REFERENCES "Cultivator"("id") ON UPDATE CASCADE ON DELETE RESTRICT,
+  "keyHash" TEXT NOT NULL,
+  "created" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX "Account_keyHash_key" ON "Account"("keyHash");
