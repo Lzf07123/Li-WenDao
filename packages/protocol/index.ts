@@ -49,8 +49,10 @@ export type Frame = {
 }
 export type Reply = (error?: string) => void
 export interface Requests {
-  'room:create': (args: { name: string; solo?: boolean }, ack: Reply) => void
-  'room:join': (args: { code: string; name: string }, ack: Reply) => void
+  'account:bind': (args: { key: string }, ack: Reply) => void
+  'room:create': (args: { name: string; solo?: boolean } & Partial<Loadout>, ack: Reply) => void
+  'room:join': (args: { code: string; name: string } & Partial<Loadout>, ack: Reply) => void
+  'room:loadout': (args: Loadout, ack: Reply) => void
   'room:leave': (ack: Reply) => void
   'room:ready': (ready: boolean, ack: Reply) => void
   'game:start': (ack: Reply) => void
@@ -61,6 +63,7 @@ export interface Requests {
 }
 export interface Notices {
   welcome: (id: string) => void
+  profile: (profile: Profile) => void
   'room:state': (room: Room | null) => void
   'game:snapshot': (frame: Frame) => void
   'game:result': (result: Result) => void
