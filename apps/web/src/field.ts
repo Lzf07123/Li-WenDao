@@ -1,6 +1,7 @@
 import Phaser from 'phaser'
-import { EDGE, MID, SIZE, pace, tints } from '../../../packages/game-config'
+import { MID, SIZE, tints } from '../../../packages/game-config'
 import type { Body, Frame, Pt, Unit, Effect } from '../../../packages/protocol'
+import { Movement } from './movement'
 import { sound } from './sound'
 
 type Paint = {
@@ -160,7 +161,7 @@ export function mount(parent: HTMLElement, source: Paint) {
     spare: PlayerSprite[] = []
     live = new Set<string | number>()
     shadows!: Phaser.GameObjects.Graphics
-    last?: Frame
+    movement = new Movement()
     current?: Frame
     eventsFx: Animated[] = []
     now = 0
@@ -176,7 +177,7 @@ export function mount(parent: HTMLElement, source: Paint) {
       this.game.events.on('postrender', this.foreground, this)
       this.events.once('shutdown', () => this.game.events.off('postrender', this.foreground, this))
     }
-    actor(body: Body | Unit, kind: number, w: number, k: number) {
+    actor(body: Body | Unit, kind: number, w: number, input?: Pt) {
       const id = body.id
       let img = this.units.get(id)
       this.live.add(id)
@@ -185,56 +186,50 @@ export function mount(parent: HTMLElement, source: Paint) {
         img.setFrame(kind).setPosition(body.x, body.y).setOrigin(0.5, 0.65).setVisible(true).setFlipX(false)
         this.units.set(id, img)
       }
-      const local = source.me()
-      const mine = kind === 0 && local?.id === id
-      let target: Pt = body
-      if (mine && body.hp) {
-        // Short client-side extrapolation, reconciled every authoritative frame.
-        const dir = source.dir(),
-          d = pace(local.skills.speed) * 0.067
-        target = {
-          x: cap(body.x + dir.x * d, EDGE, SIZE - EDGE),
-          y: cap(body.y + dir.y * d, EDGE, SIZE - EDGE)
-        }
-      }
+      const local = this.movement.local
+      const target = input && local ? local : body
+      const k = input ? 1 : this.movement.blend
       const dx = target.x - img.x,
         dy = target.y - img.y
+      // 本机朝向和步态取自输入，避免高刷新率下单帧位移过小或停步校正导致闪动。
+      const facing = input?.x ?? dx
       if (kind !== 0 && local) img.flipX = local.x < img.x
-      else if (Math.abs(dx) > 1) img.flipX = dx < 0
-      const moving = dx * dx + dy * dy > 2
-      const wobble =
-        source.motion() && body.hp
-          ? Math.sin(this.now * (moving ? 0.015 : 0.005) + body.x * 0.006) * (moving ? 0.055 : 0.022)
-          : 0
-      img.setDisplaySize(w, ((w * cuts[kind][3]) / cuts[kind][2]) * (1 + wobble))
+      else if (Math.abs(facing) > (input ? 0.05 : 1)) img.flipX = facing < 0
+      const moving = input ? !!(input.x || input.y) : dx * dx + dy * dy > 2
       img.x += dx * k
       img.y += dy * k
+      const wobble =
+        source.motion() && body.hp
+          ? Math.sin(this.now * (moving ? 0.015 : 0.005) + img.x * 0.006) * (moving ? 0.055 : 0.022)
+          : 0
+      img.setDisplaySize(w, ((w * cuts[kind][3]) / cuts[kind][2]) * (1 + wobble))
       img.setAngle(body.hp ? 0 : -74)
       img.setAlpha(!body.hp || ('online' in body && !body.online) ? 0.52 : 1)
       img.setDepth(img.y + 1)
       this.shadows.fillStyle(0x000d14, 0.43).fillEllipse(img.x, img.y + w * 0.22, w * 0.74, w * 0.27)
       if (kind === 0) {
         this.shadows
-          .lineStyle(2, mine ? 0x7effd6 : 0xfad77d, 0.75)
+          .lineStyle(2, input ? 0x7effd6 : 0xfad77d, 0.75)
           .strokeEllipse(img.x, img.y + 18, w * 0.84, 22)
       }
     }
-    update(t: number, delta: number) {
+    update(t: number) {
       const f = source.frame()
       if (!f) return
-      this.current = f
       this.now = t
-      if (this.last !== f) {
-        this.last = f
+      if (this.current !== f) {
+        this.current = f
         this.eventsFx.push(...f.fx.map((e) => ({ ...e, born: t })))
         if (f.fx.some((e) => e.value && e.kind !== 'heal')) sound('hit')
       }
       this.eventsFx = this.eventsFx.filter((fx) => t - fx.born < 450)
       this.shadows.clear()
       this.live.clear()
-      const k = 1 - Math.exp(-Math.min(100, delta) / 54)
-      for (const p of f.players) this.actor(p, 0, 79, k)
-      for (const e of f.enemies) this.actor(e, e.kind + 1, [45, 65, 56, 91, 166][e.kind], k)
+      const local = source.me()
+      const dir = source.dir()
+      this.movement.update(t, f, local, dir)
+      for (const p of f.players) this.actor(p, 0, 79, p.id === local?.id ? dir : undefined)
+      for (const e of f.enemies) this.actor(e, e.kind + 1, [45, 65, 56, 91, 166][e.kind])
       this.units.forEach((img, id) => {
         if (!this.live.has(id)) {
           this.units.delete(id)
@@ -242,7 +237,7 @@ export function mount(parent: HTMLElement, source: Paint) {
         }
       })
       const cam = this.cameras.main
-      const own = this.units.get(source.me()?.id || '')
+      const own = this.units.get(local?.id || '')
       cam.setZoom(
         Math.max(
           cam.width / SIZE,
@@ -259,8 +254,10 @@ export function mount(parent: HTMLElement, source: Paint) {
       const camera = this.cameras.main
       const t = this.now * 0.001
       c.save()
+      // worldView 会取整，用镜头的浮点中心让前景与精灵保持对齐。
+      c.translate(Math.round(camera.centerX), Math.round(camera.centerY))
       c.scale(camera.zoom, camera.zoom)
-      c.translate(-camera.worldView.x, -camera.worldView.y)
+      c.translate(-camera.midPoint.x, -camera.midPoint.y)
       c.textAlign = 'center'
       for (const z of f.zones) {
         if (z.from) line(c, z.from, z, '#ff342775', z.r * 2)
@@ -382,7 +379,6 @@ export function mount(parent: HTMLElement, source: Paint) {
     scene: Field,
     audio: { noAudio: true },
     input: { keyboard: false, mouse: false, touch: false },
-    render: { pixelArt: true },
     fps: { target: 60 }
   })
   return () => app.destroy(true)

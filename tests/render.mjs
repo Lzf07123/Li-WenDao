@@ -7,6 +7,7 @@ const bundle = await build({
     resolveDir: process.cwd(),
     contents: `
     import {mount} from './apps/web/src/field'
+    import {RATE} from './packages/game-config'
     import {demo} from './tests/fixture'
     const b = demo(4)
     while(b.enemies.length<150)b.spawn(b.enemies.length%4,b.enemies.length%4,120+b.enemies.length*1.25)
@@ -15,8 +16,9 @@ const bundle = await build({
     const initial=frame.enemies
     setInterval(()=>{
       const t=performance.now()/700
-      frame={...frame,enemies:initial.map((e,i)=>({...e,x:e.x+60*Math.sin(i+t),y:e.y+60*Math.cos(i+t)}))}
-    },1000/15)
+      frame={...frame,time:frame.time+2/RATE,
+        enemies:initial.map((e,i)=>({...e,x:e.x+60*Math.sin(i+t),y:e.y+60*Math.cos(i+t)}))}
+    },2000/RATE)
     mount(document.body,{frame:()=>frame,me:()=>frame.players[0],dir:()=>({x:0,y:0}),details:()=>true,motion:()=>true})
   `
   },
