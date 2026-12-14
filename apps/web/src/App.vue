@@ -23,16 +23,21 @@ import {
   Crown,
   Signal,
   ArrowLeft,
+  Award,
   TriangleAlert
 } from 'lucide-vue-next'
 import {
   active,
+  achievements,
   arts,
   clock,
   evolutions,
   keys,
   label,
   passive,
+  relics,
+  RULESET_VERSION,
+  sects,
   tints,
   type Art,
   type Evo
@@ -49,12 +54,19 @@ import {
   history,
   toast,
   loadHistory,
+  profile,
+  selection,
+  temporary,
+  unlocked,
   busy
 } from './session'
 import Arena from './Arena.vue'
+import Loadout from './Loadout.vue'
+import Archive from './Archive.vue'
+import Account from './Account.vue'
 import { audio, sound } from './sound'
 
-type Page = 'party' | 'manual' | 'help' | 'settings' | 'history' | 'quit' | ''
+type Page = keyof typeof pages | ''
 const page = ref<Page>(''),
   code = ref(''),
   name = ref<string>(localStorage.wdName ?? '云中客')
@@ -69,8 +81,14 @@ const fs = ref(false),
 const evolution = computed(() => evolutions[selected.value as Evo])
 const allReady = computed(() => room.value?.members.every((m) => m.ready && m.online))
 const seats = computed(() => [0, 1, 2, 3].map((i) => room.value?.members.find((m) => m.slot === i)))
+const personalHistory = computed(() =>
+  history.value.map((r) => ({ ...r, player: r.team.find((p) => p.id === self.value) }))
+)
 const pages = {
   party: '多人组队',
+  loadout: '门派与法宝',
+  archive: '修行录',
+  account: '修行账号',
   manual: '功法图鉴',
   help: '玩法指南',
   history: '历练记录',
@@ -122,8 +140,8 @@ function submit(action: 'solo' | 'join' | 'host' | 'party') {
   }
   if (action === 'join') {
     if (!/^\d{6}$/.test(code.value)) return toast('请输入六位房间码')
-    send('room:join', { name: id, code: code.value })
-  } else send('room:create', { name: id, solo: action === 'solo' })
+    send('room:join', { name: id, code: code.value, ...selection.value })
+  } else send('room:create', { name: id, solo: action === 'solo', ...selection.value })
 }
 async function copyRoom() {
   try {
@@ -143,7 +161,7 @@ async function copyRoom() {
     toast('请手动复制房间码')
   }
 }
-function showHistory(){
+function showHistory() {
   loadHistory()
   page.value = 'history'
 }
@@ -210,7 +228,15 @@ onMounted(() => {
     </nav>
     <footer v-if="!playing">
       <div class="status">
-        <Signal :class="online ? 'green' : 'red'" :size="16" />{{ online ? '已连接' : '连接中…' }}<b /> v0.5.0
+        <Signal :class="online ? 'green' : 'red'" :size="16" />{{ online ? '已连接' : '连接中…' }}<b /> v{{
+          RULESET_VERSION
+        }}
+        <template v-if="!room">
+          <b />
+          <button aria-label="修行账号" @click="page = 'account'">
+            <UserRound :size="15" />{{ profile?.bound ? '已绑定' : temporary ? '临时游客' : '游客 · 绑定' }}
+          </button>
+        </template>
       </div>
       <button class="disc" title="全屏切换" aria-label="全屏切换" @click="fullscreen">
         <Minimize v-if="fs" /><Maximize v-else />
@@ -251,15 +277,22 @@ onMounted(() => {
           />
           <button title="随机道号" aria-label="随机道号" @click="roll"><Dices /></button>
         </div>
+        <button class="school" aria-label="选择门派和法宝" title="选择门派和法宝" @click="page = 'loadout'">
+          <strong :style="{ color: arts[sects[selection.sect].start][3] }">
+            {{ sects[selection.sect].name }}
+          </strong>
+          <span
+            >{{ label(sects[selection.sect].start) }} ·
+            {{ selection.relic ? relics[selection.relic].name : '选法宝' }}</span
+          >
+          <ChevronRight />
+        </button>
         <button class="banner gold" :disabled="busy" @click="submit('solo')"><Swords />单人修炼</button>
         <button class="banner" :disabled="busy" @click="submit('party')"><UsersRound />多人组队</button>
         <div class="links">
           <button @click="page = 'manual'"><BookOpen />功法图鉴</button><i />
-          <button
-            @click="showHistory"
-          >
-            <ScrollText />历练记录
-          </button>
+          <button @click="page = 'archive'"><Award />修行录</button><i />
+          <button @click="showHistory"><ScrollText />历练记录</button>
         </div>
       </div>
     </section>
@@ -275,7 +308,10 @@ onMounted(() => {
         <div v-for="(s, i) in seats" :key="i" class="seat" :class="{ empty: !s }">
           <template v-if="s">
             <div class="avatar" :class="'a' + i"></div>
-            <span :style="{ color: tints[i] }">{{ s.name }}{{ s.id === self ? ' (我)' : '' }}</span>
+            <div class="seat-name">
+              <span :style="{ color: tints[i] }">{{ s.name }}{{ s.id === self ? ' (我)' : '' }}</span>
+              <small>{{ sects[s.sect].name }}{{ s.relic ? ' · ' + relics[s.relic].name : '' }}</small>
+            </div>
             <Crown v-if="room.host === s.id" :size="18" />
             <small :class="{ green: s.ready }">{{
               !s.online ? '重连中' : s.ready ? '已准备' : '未准备'
@@ -284,6 +320,7 @@ onMounted(() => {
           <template v-else><UserRound :size="20" />等待道友加入</template>
         </div>
       </div>
+      <button class="text" @click="page = 'loadout'">更换门派和法宝 <ChevronRight :size="16" /></button>
       <p class="hint">将房间码告诉同一局域网的道友，最多四人同行</p>
       <button v-if="host" class="banner gold" @click="send('game:start')" :disabled="!allReady">
         <Swords />{{ allReady ? '进入秘境' : '等待准备' }}
@@ -297,15 +334,26 @@ onMounted(() => {
     <section class="panel results" v-else-if="result">
       <h2>{{ result.won ? '渡劫成功' : '渡劫失败' }}</h2>
       <p class="hint">{{ result.reason }} · 青云竹海 · {{ clock(result.seconds) }}</p>
+      <div class="record" v-if="unlocked.length">
+        <strong>新成就</strong>
+        <div v-for="k in unlocked" :key="k">
+          {{ achievements[k].name }} · 解锁{{ achievements[k].reward }}
+        </div>
+      </div>
       <div v-for="p in result.team" :key="p.id" class="record">
         <div class="row">
           <strong :style="{ color: tints[p.slot] }">{{ p.name }} {{ p.id === self ? '(我)' : '' }}</strong
           >境界 {{ p.lv }} 重
         </div>
+        <small
+          >{{ sects[p.sect].name }}{{ p.relic ? ' · ' + relics[p.relic].name : ''
+          }}{{ p.left ? ' · 已离队' : '' }}</small
+        >
         <div class="spaced">
           <span>伤害 {{ p.damage }}</span
           ><span>击杀 {{ p.kills }}</span
           ><span>承伤 {{ p.taken }}</span
+          ><span>治疗 {{ p.healing }}</span
           ><span>救援 {{ p.saves }}</span>
         </div>
         <small>{{
@@ -326,6 +374,9 @@ onMounted(() => {
       <section role="dialog" aria-modal="true" :aria-label="pages[page]" class="panel" :class="page">
         <button class="close" aria-label="关闭" @click="page = ''"><X /></button>
         <h2>{{ pages[page] }}</h2>
+        <Loadout v-if="page === 'loadout'" @close="page = ''" />
+        <Archive v-if="page === 'archive'" />
+        <Account v-if="page === 'account'" />
         <template v-if="page === 'party'">
           <p class="hint">青云竹海 · 1 至 4 人 · 五分钟渡劫</p>
           <button class="banner gold" @click="submit('host')"><Plus />创建房间</button>
@@ -343,16 +394,23 @@ onMounted(() => {
         </template>
         <template v-if="page === 'help'">
           <h3>一 · 入道</h3>
-          <p>用方向键或 WASD 移动，触屏拖动摇杆。靠近妖兽自动出招，留意地面的红色天雷预警。</p>
+          <p>
+            点道号下方的门派选择出战功法，各门派均从一重起步。用方向键或 WASD
+            移动，触屏拖动摇杆。靠近妖兽自动出招。
+          </p>
           <h3>二 · 突破</h3>
           <p>
             靠近青色灵气自动拾取。突破时点击功法或按 1、2、3
             选取，最多兼修四种主动功法。战斗不会暂停，可以收起稍后再选。
           </p>
           <h3>三 · 同行</h3>
-          <p>同一局域网内创建房间，分享六位房间码。灵气与功法各自独立。靠近倒地道友三秒即可救援。</p>
+          <p>
+            同一局域网内创建房间，分享六位房间码。灵气与功法各自独立。回春诀能为活着的道友疗伤，靠近倒地道友三秒可救援。
+          </p>
           <h3>四 · 渡劫</h3>
           <p>第四分钟青鳞蛟王现身，在五分钟时限内斩灭妖王。全队倒下或超时则挑战失败。</p>
+          <h3>五 · 修行录</h3>
+          <p>完成对局可达成成就，解锁藏经阁、妖兽图鉴与法宝。法宝限一件，只影响首次突破的候选功法。</p>
           <button class="text" @click="page = 'manual'">查阅功法图鉴 <ChevronRight :size="16" /></button>
         </template>
         <template v-if="page === 'manual'">
@@ -395,17 +453,20 @@ onMounted(() => {
           <button class="banner gold" @click="page = ''">完成</button>
         </template>
         <template v-if="page === 'history'">
-          <p class="hint">当前浏览器最近二十场历练</p>
+          <p class="hint">当前{{ profile?.bound ? '账号' : '游客' }}最近二十场历练</p>
           <div class="blank" v-if="!history.length">
             <ScrollText :size="48" />暂无历练记录<small>完成一次渡劫后，战绩将在此留存。</small>
           </div>
-          <div v-for="r in history" :key="r.id" class="record">
+          <div v-for="r in personalHistory" :key="r.id" class="record">
             <div class="row">
               <strong :class="r.won ? 'green' : ''">{{ r.won ? '渡劫成功' : '渡劫失败' }}</strong
               ><small>{{ new Date(r.at).toLocaleString('zh-CN') }}</small>
             </div>
-            青云竹海 · {{ r.team.length }}人 · {{ clock(r.seconds) }} · 击杀
-            {{ r.team.find((m) => m.id === self)?.kills }}
+            青云竹海 · {{ r.team.length }}人 · {{ clock(r.seconds) }}
+            <div v-if="r.player">
+              {{ sects[r.player.sect].name }}{{ r.player.relic ? ' · ' + relics[r.player.relic].name : '' }} ·
+              击杀 {{ r.player.kills }} · 治疗 {{ r.player.healing }}{{ r.player.left ? ' · 已离队' : '' }}
+            </div>
           </div>
         </template>
         <template v-if="page === 'quit'">
