@@ -32,6 +32,7 @@ import {
   evolutions,
   keys,
   label,
+  passive,
   tints,
   type Art,
   type Evo
@@ -364,12 +365,7 @@ onMounted(() => {
           </div>
           <h3>被动功法 · 最多六种</h3>
           <div class="library">
-            <button
-              v-for="k in keys.slice(6)"
-              :key="k"
-              :class="{ selected: k === selected }"
-              @click="selected = k"
-            >
+            <button v-for="k in passive" :key="k" :class="{ selected: k === selected }" @click="selected = k">
               <b :style="{ color: arts[k][3] }">{{ arts[k][2] }}</b
               >{{ arts[k][0] }}
             </button>
@@ -392,7 +388,7 @@ onMounted(() => {
           <label class="row"
             >音量 <input type="range" min="0" max="100" v-model.number="volume" /> {{ volume }}%</label
           >
-          <label class="row">显示伤害数字<input type="checkbox" v-model="detail" /></label>
+          <label class="row">显示伤害和治疗数字<input type="checkbox" v-model="detail" /></label>
           <label class="row">环境动效<input type="checkbox" v-model="motion" /></label>
           <button class="row" @click="fullscreen">全屏显示 <Maximize :size="18" /></button>
           <p v-if="playing" class="hint">对局仍在进行中</p>

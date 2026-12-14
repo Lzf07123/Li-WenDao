@@ -1,13 +1,16 @@
-import type { Art } from '../game-config'
+import type { Achievement, Art, Loadout } from '../game-config'
 export type Pt = { x: number; y: number }
-export type Member = { id: string; name: string; slot: number; online: boolean; ready: boolean }
+export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
 export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
+export type Profile = { bound: boolean; achievements: Achievement[] }
 export type Levels = Record<Art, number>
-export type Stats = Pick<Member, 'id' | 'name' | 'slot'> & {
+export type Stats = Pick<Member, 'id' | 'name' | 'slot' | 'sect' | 'relic'> & {
   damage: number
   kills: number
   taken: number
   saves: number
+  healing: number
+  left?: boolean
   lv: number
   skills: Levels
 }

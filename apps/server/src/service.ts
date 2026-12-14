@@ -2,7 +2,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import Fastify from 'fastify'
 import { Server, type Socket } from 'socket.io'
 import { Battle } from '../../../packages/game-core'
-import { GRACE, RATE } from '../../../packages/game-config'
+import { defaultLoadout, GRACE, RATE } from '../../../packages/game-config'
 import type { Member, Notices, Reply, Requests, Result, Room } from '../../../packages/protocol'
 
 interface Store {
@@ -73,7 +73,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   }
   function attach(c: Client, id: string, s: Session, name: string) {
     const slot = [0, 1, 2, 3].find((i) => s.members.every((m) => m.slot !== i))!
-    s.members.push({ id, name, slot, ready: id === s.host, online: true })
+    s.members.push({ id, name, slot, ready: id === s.host, online: true, ...defaultLoadout })
     c.room = s
     broadcast(s)
   }
