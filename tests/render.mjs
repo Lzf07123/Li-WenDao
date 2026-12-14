@@ -7,19 +7,24 @@ const bundle = await build({
     resolveDir: process.cwd(),
     contents: `
     import {mount} from './apps/web/src/field'
-    import {RATE} from './packages/game-config'
+    import {RATE,pace} from './packages/game-config'
     import {demo} from './tests/fixture'
     const b = demo(4)
     while(b.enemies.length<150)b.spawn(b.enemies.length%4,b.enemies.length%4,120+b.enemies.length*1.25)
     for (const p of b.heroes){p.skills.yin=3;p.skills.guard=2}
     let frame=b.frame(b.heroes[0])
     const initial=frame.enemies
+    const start=frame.players[0].x
+    let dir=1
     setInterval(()=>{
       const t=performance.now()/700
+      const hero=frame.players[0]
+      if(Math.abs(hero.x-start)>=pace(0))dir=Math.sign(start-hero.x)
       frame={...frame,time:frame.time+2/RATE,
+        players:[{...hero,x:hero.x+dir*pace(0)*2/RATE},...frame.players.slice(1)],
         enemies:initial.map((e,i)=>({...e,x:e.x+60*Math.sin(i+t),y:e.y+60*Math.cos(i+t)}))}
     },2000/RATE)
-    mount(document.body,{frame:()=>frame,me:()=>frame.players[0],dir:()=>({x:0,y:0}),details:()=>true,motion:()=>true})
+    mount(document.body,{frame:()=>frame,me:()=>frame.players[0],dir:()=>({x:dir,y:0}),details:()=>true,motion:()=>true})
   `
   },
   bundle: true,
