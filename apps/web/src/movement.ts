@@ -13,20 +13,19 @@ const advance = (p: Pt, vector: Pt, scale: number) => ({
 const beyondRounding = (d: number) => Math.sign(d) * Math.max(0, Math.abs(d) - 0.5)
 
 function reconcile(p: Pt, target: Pt, dir: Pt, speed: number, elapsed: number) {
-  let dx = target.x - p.x
-  let dy = target.y - p.y
-  let k = 1 - Math.exp(-elapsed / 100)
+  const dx = beyondRounding(target.x - p.x)
+  const dy = beyondRounding(target.y - p.y)
+  const k = 1 - Math.exp(-elapsed / 100)
   const input = Math.hypot(dir.x, dir.y)
-  if (input) {
-    // 快照按整像素取整。移动中忽略半像素内的误差，停下后精确收敛。
-    dx = beyondRounding(dx)
-    dy = beyondRounding(dy)
-    const error = Math.hypot(dx, dy)
-    // 一次快照内的偏差每帧最多修正本帧位移的 10%，更大的误差仍需及时追回。
-    const excess = Math.max(0, error - speed * interval)
-    if (error) k = Math.min(k, (input * speed * elapsed * 0.1 + excess * k) / error)
-  }
-  return { x: p.x + dx * k, y: p.y + dy * k }
+  // 小偏差只沿当前输入方向校正，直角转弯后不再沿旧方向横滑。
+  const along = (dx * dir.x + dy * dir.y) / (input * input)
+  const limit = speed * elapsed * 0.1
+  const correction = Math.max(-limit, Math.min(limit, along * k))
+  const adjusted = advance(p, dir, correction)
+  // 偏差超过一个快照周期的满速位移时，额外收回超出的部分。
+  const error = Math.hypot(dx, dy)
+  const excess = error - speed * interval
+  return excess > 0 ? advance(adjusted, { x: dx, y: dy }, (excess / error) * k) : adjusted
 }
 
 export class Movement {
@@ -40,6 +39,8 @@ export class Movement {
   private renderedAt = 0
   private renderAge = 0
   private steps: Step[] = []
+  private lastDir: Pt = { x: 0, y: 0 }
+  private stopped?: Pt
   private previous?: Body[]
   private players?: Body[]
   private span = 0
@@ -81,8 +82,21 @@ export class Movement {
     if (!me || !me.hp || !me.online || reset || this.id !== me.id || !this.local || !this.anchor) {
       this.local = me && { x: me.x, y: me.y }
       this.anchor = this.local
+      this.stopped = undefined
+      this.steps.length = 0
+    } else if (!dir.x && !dir.y) {
+      // 松手当帧锁住画面。移动中的迟到快照不能带走角色，连续两包静止才确认落点。
+      if (fresh) {
+        const confirmed = this.stopped?.x === me.x && this.stopped.y === me.y
+        const tolerance = pace(me.skills.speed) / RATE + Math.SQRT1_2
+        if (confirmed && Math.hypot(me.x - this.local.x, me.y - this.local.y) > tolerance)
+          this.local = { x: me.x, y: me.y }
+        this.stopped = me
+      }
+      this.anchor = this.local
       this.steps.length = 0
     } else {
+      this.stopped = undefined
       const until = Math.min(now, this.receivedAt + predictionLimit)
       const dt = Math.max(0, until - this.renderedAt)
       const speed = pace(me.skills.speed) / 1000
@@ -95,8 +109,11 @@ export class Movement {
         this.anchor = me
         for (const s of this.steps) this.anchor = advance(this.anchor, s, s.to - Math.max(s.from, at))
       } else this.anchor = advance(this.anchor, dir, speed * dt)
-      this.local = reconcile(p, this.anchor, dir, speed, elapsed)
+      // 起步、直角转弯和反向的第一帧完全服从输入，等下一包再校准。
+      if (dir.x * this.lastDir.x + dir.y * this.lastDir.y <= 0) this.anchor = p
+      this.local = reconcile(p, this.anchor, dir, speed, dt)
     }
+    this.lastDir = dir
     this.id = me?.id
     this.renderedAt = now
   }
