@@ -23,7 +23,7 @@
 | 玩法与数值 | [game-config](packages/game-config/index.ts)、[game-core](packages/game-core/index.ts) | 前者存放共享常量、功法和怪物配置，后者实现 `Battle`。同步[玩法说明](docs/game-design.md)。 |
 | 房间与连接 | [service.ts](apps/server/src/service.ts)、[index.ts](apps/server/src/index.ts) | 前者管理 Fastify、Socket.IO、房间和对局调度，后者连接数据库并控制进程启停。 |
 | 通信 | [protocol](packages/protocol/index.ts)、[session.ts](apps/web/src/session.ts) | 共享事件与数据类型，客户端在会话层收发消息。同步[通信协议](docs/protocol.md)。 |
-| 界面与战场 | [App.vue](apps/web/src/App.vue)、[Arena.vue](apps/web/src/Arena.vue)、[field.ts](apps/web/src/field.ts) | 分别负责菜单与大厅、战斗界面与输入、Phaser 渲染。兼顾键盘和触控，卸载时清理监听、定时器和场景。 |
+| 界面与战场 | [App.vue](apps/web/src/App.vue)、[Arena.vue](apps/web/src/Arena.vue)、[field.ts](apps/web/src/field.ts)、[movement.ts](apps/web/src/movement.ts) | 分别负责菜单与大厅、战斗界面与输入、Phaser 渲染、移动预测与插值。兼顾键盘和触控，卸载时清理监听、定时器和场景。 |
 | 战绩 | [database](packages/database/index.ts)、[schema.prisma](packages/database/prisma/schema.prisma) | 用 Prisma 事务保存结算，按对局 ID 幂等写入。修改 `Record.stats` 的 JSON 结构时兼顾旧战绩读取。 |
 | 部署 | [开发配置](compose.yml)、[生产配置](compose.prod.yml)、[Dockerfile](deploy/docker/Dockerfile)、[网关](deploy/nginx/gateway.conf) | 生产配置复用部分开发服务。变更时对照[系统架构](docs/architecture.md)和[部署指南](docs/deployment.md)。 |
 
@@ -52,7 +52,7 @@
 | --- | --- |
 | 战斗、功法、数值 | 用 [fixture.ts](tests/fixture.ts) 的固定种子在 [game.test.ts](tests/game.test.ts) 覆盖边界和整局结果。影响每帧计算或快照大小时运行 `npm run test:load`，比较 tick 耗时与每人流量。 |
 | 房间、重连、协议 | 在 [service.test.ts](tests/service.test.ts) 使用注入的内存存储，验证房间隔离、权限、断线恢复和过期释放。 |
-| 界面、输入、渲染 | 首次用 `npx playwright install chromium` 准备浏览器。启动网关后运行 `npm run test:browser`，检查桌面和触控截图。Phaser 性能用 `node tests/render.mjs` 单独采样，无需网关。 |
+| 界面、输入、渲染 | [movement.test.ts](tests/movement.test.ts) 验证不同刷新率和快照延迟下的逐帧位移。首次用 `npx playwright install chromium` 准备浏览器。启动网关后运行 `npm run test:browser`，检查桌面和触控截图。Phaser 性能用 `node tests/render.mjs` 单独采样，无需网关。 |
 | 结算、持久化、端到端联机 | 在隔离测试环境运行 `node tests/live.mjs`。它会用四名玩家跑一局、写入战绩并校验再战，耗时约五分钟。该脚本和浏览器联测均可通过 `BASE_URL` 指定网关。 |
 | 仅文档 | 检查相对链接、命令与配置是否一致，复核差异和空白字符。 |
 
