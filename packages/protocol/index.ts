@@ -1,13 +1,16 @@
-import type { Art } from '../game-config'
+import type { Achievement, Art, Loadout } from '../game-config'
 export type Pt = { x: number; y: number }
-export type Member = { id: string; name: string; slot: number; online: boolean; ready: boolean }
+export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
 export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
+export type Profile = { bound: boolean; achievements: Achievement[] }
 export type Levels = Record<Art, number>
-export type Stats = Pick<Member, 'id' | 'name' | 'slot'> & {
+export type Stats = Pick<Member, 'id' | 'name' | 'slot' | 'sect' | 'relic'> & {
   damage: number
   kills: number
   taken: number
   saves: number
+  healing: number
+  left?: boolean
   lv: number
   skills: Levels
 }
@@ -46,8 +49,10 @@ export type Frame = {
 }
 export type Reply = (error?: string) => void
 export interface Requests {
-  'room:create': (args: { name: string; solo?: boolean }, ack: Reply) => void
-  'room:join': (args: { code: string; name: string }, ack: Reply) => void
+  'account:bind': (args: { key: string }, ack: Reply) => void
+  'room:create': (args: { name: string; solo?: boolean } & Partial<Loadout>, ack: Reply) => void
+  'room:join': (args: { code: string; name: string } & Partial<Loadout>, ack: Reply) => void
+  'room:loadout': (args: Loadout, ack: Reply) => void
   'room:leave': (ack: Reply) => void
   'room:ready': (ready: boolean, ack: Reply) => void
   'game:start': (ack: Reply) => void
@@ -58,6 +63,7 @@ export interface Requests {
 }
 export interface Notices {
   welcome: (id: string) => void
+  profile: (profile: Profile) => void
   'room:state': (room: Room | null) => void
   'game:snapshot': (frame: Frame) => void
   'game:result': (result: Result) => void

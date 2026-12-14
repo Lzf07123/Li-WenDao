@@ -1,4 +1,5 @@
 import { Battle } from '../packages/game-core'
+import { defaultLoadout } from '../packages/game-config'
 import type { Member } from '../packages/protocol'
 export function random(seed = 1) {
   return () => {
@@ -8,6 +9,7 @@ export function random(seed = 1) {
 }
 export const members = (n: number): Member[] =>
   Array.from({ length: n }, (_, slot) => ({
+    ...defaultLoadout,
     id: String(slot),
     name: '修士' + slot,
     slot,

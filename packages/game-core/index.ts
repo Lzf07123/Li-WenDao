@@ -1,5 +1,6 @@
 import {
   active,
+  BLOOM_RANGE,
   DURATION,
   EDGE,
   evolved,
@@ -9,6 +10,8 @@ import {
   mobs,
   pace,
   RATE,
+  relics,
+  sects,
   SIZE,
   type Art,
   type Evo
@@ -16,6 +19,14 @@ import {
 import type { Body, Effect, Frame, Levels, Member, Orb, Pt, Result, Stats, Unit, Zone } from '../protocol'
 
 const dt = 1 / RATE
+function range(k: Art, lv: number) {
+  if (k === 'ice') return 128 + lv * 21
+  if (k === 'guard') return 77 + lv * 6
+  if (k === 'yin') return 101 + lv * 14
+  if (k === 'bloom') return BLOOM_RANGE
+  if (k === 'sword') return 198 + 16 * lv
+  return 355
+}
 export const clamp = (x: number) => Math.max(EDGE, Math.min(SIZE - EDGE, x))
 const pos = ({ x, y }: Pt) => ({ x, y })
 const rounded = ({ x, y }: Pt) => ({ x: Math.round(x), y: Math.round(y) })
@@ -31,6 +42,7 @@ type Hero = Body & {
   inv: number
   loot: (Orb & { xp: number })[]
   cool: Levels
+  nextHeal: number
   options: Art[]
   ticket: number
   departed: boolean
@@ -51,6 +63,8 @@ export function hero(m: Member, n: number): Hero {
     id: m.id,
     name: m.name,
     slot: m.slot,
+    sect: m.sect,
+    relic: m.relic,
     online: true,
     x: MID + radius * Math.cos(angle),
     y: MID + radius * Math.sin(angle),
@@ -68,16 +82,19 @@ export function hero(m: Member, n: number): Hero {
     damage: 0,
     taken: 0,
     saves: 0,
+    healing: 0,
     kills: 0,
-    skills: { ...levels(), sword: 1 },
+    skills: { ...levels(), [sects[m.sect].start]: 1 },
     cool: levels(),
+    nextHeal: 0,
     options: [],
     ticket: 0,
     pending: 0
   }
 }
-function stats({ id, name, slot, lv, skills, kills, damage, taken, saves }: Hero): Stats {
-  return { id, name, slot, lv, skills: { ...skills }, kills, damage, taken, saves }
+function stats(p: Hero): Stats {
+  const { id, name, slot, sect, relic, lv, skills, kills, damage, taken, saves, healing } = p
+  return { id, name, slot, sect, relic, lv, skills: { ...skills }, kills, damage, taken, saves, healing }
 }
 function publicBody(p: Hero): Body {
   const { hp, max, online, xp, need, pending, rescue, safe } = p
@@ -90,6 +107,11 @@ export function offer(p: Hero, random: () => number) {
   const pool = keys.filter((k) => p.skills[k] < 5 && (!active.includes(k) || count < 4 || p.skills[k]))
   for (const k of evolved) {
     if (p.skills[k] === 5 && p.skills[evolutions[k][1]] >= 3) p.options.push(k)
+  }
+  // A relic replaces the first random active offer. It never grants a free skill or a fourth card.
+  if (p.ticket === 1 && p.relic && !p.options.length) {
+    const index = pool.indexOf(relics[p.relic].art)
+    if (index >= 0) p.options.push(...pool.splice(index, 1))
   }
   if (p.lv <= 3 && !p.options.length) {
     const a = pool.filter((k) => active.includes(k))
@@ -207,23 +229,29 @@ export class Battle {
       orb.xp += e.kind === 3 ? 5 : 1
     }
   }
+  private heal(p: Hero, level: number) {
+    if (this.ticks < p.nextHeal) return
+    let target: Hero | undefined
+    for (const h of this.heroes) {
+      if (!h.online || h.departed || !h.hp || h.hp >= h.max || dist(p, h) > BLOOM_RANGE) continue
+      if (!target || h.hp / h.max < target.hp / target.max) target = h
+    }
+    if (!target) return
+    const value = Math.min(target.max - target.hp, 4 + level * 2)
+    target.hp += value
+    p.healing += value
+    p.nextHeal = this.ticks + 3 * RATE
+    this.fx.push({ kind: 'heal', ...pos(target), from: pos(p), value })
+  }
   private cast(p: Hero) {
     const l = p.skills
+    if (l.bloom) this.heal(p, l.bloom)
     for (const k of active) {
       const lv = l[k]
       if (!lv) continue
       p.cool[k] -= dt * (1 + 0.12 * l.haste)
       if (p.cool[k] > 0) continue
-      const r =
-        k === 'ice'
-          ? 128 + lv * 21
-          : k === 'guard'
-            ? 77 + lv * 6
-            : k === 'yin'
-              ? 101 + lv * 14
-              : k === 'sword'
-                ? 198 + 16 * lv
-                : 355
+      const r = range(k, lv)
       const targets = this.enemies.filter((e) => e.hp > 0 && dist(e, p) <= r + mobs[e.kind].r)
       if (!targets.length) {
         p.cool[k] = 0.08
@@ -242,6 +270,9 @@ export class Battle {
         p.cool[k] = 1.45
         for (const e of targets.slice(0, lv === 6 ? 9 : lv + 1))
           this.hit(p, e, lv === 6 ? 162 : 31 + lv * 10, k)
+      } else if (k === 'bloom') {
+        p.cool[k] = 0.68
+        for (const e of targets.slice(0, Math.ceil(lv / 2))) this.hit(p, e, 16 + lv * 6, k)
       } else if (k === 'fire') {
         p.cool[k] = 1.65
         const size = lv === 6 ? 210 : 82 + 12 * lv
@@ -405,7 +436,7 @@ export class Battle {
       reason,
       at: new Date().toISOString(),
       seconds: Math.floor(this.time),
-      team: this.heroes.map(stats)
+      team: this.heroes.map((p) => (p.departed ? { ...stats(p), left: true } : stats(p)))
     }
   }
   step() {

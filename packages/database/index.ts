@@ -1,6 +1,19 @@
 import { PrismaClient } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
-import type { Result, Stats } from '../protocol'
+import { defaultLoadout, earnedAchievements, type PersonalBest } from '../game-config'
+import type { Profile, Result, Stats } from '../protocol'
+
+function readStats(row: unknown): Stats {
+  // Keep v0.5 records readable without rewriting the historical JSON.
+  const p = row as Stats
+  return {
+    ...p,
+    sect: p.sect ?? defaultLoadout.sect,
+    relic: p.relic ?? null,
+    healing: p.healing ?? 0,
+    skills: { ...p.skills, bloom: p.skills.bloom ?? 0 }
+  }
+}
 
 export function database(url: string) {
   const client = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) })
@@ -8,25 +21,48 @@ export function database(url: string) {
     async ping() {
       await client.$queryRaw`SELECT 1`
     },
+    async bind(playerId: string, keyHash: string) {
+      // Promote the existing player in place. Neither a retry nor a competing key can move records.
+      return client.$transaction(async (tx) => {
+        await tx.cultivator.createMany({ data: { id: playerId, name: '云中客' }, skipDuplicates: true })
+        await tx.account.createMany({ data: { playerId, keyHash }, skipDuplicates: true })
+        const account = await tx.account.findUnique({ where: { playerId } })
+        return account?.keyHash === keyHash
+      })
+    },
+    async resolveAccount(keyHash: string) {
+      const account = await client.account.findUnique({ where: { keyHash }, select: { playerId: true } })
+      return account?.playerId
+    },
+    async profile(id: string): Promise<Profile> {
+      // Achievements are permanent facts over all committed records, independent of the history page size.
+      const [best] = await client.$queryRaw<(PersonalBest & { bound: boolean })[]>`
+        SELECT EXISTS(SELECT 1 FROM "Account" WHERE "playerId" = ${id}) AS bound,
+          COALESCE(MAX((r.stats->>'lv')::int), 0) AS lv,
+          COALESCE(MAX((r.stats->>'kills')::int), 0) AS kills,
+          COALESCE(MAX((r.stats->>'saves')::int), 0) AS saves,
+          COALESCE(MAX((r.stats->>'healing')::int), 0) AS healing,
+          COALESCE(BOOL_OR(b.won), false) AS won
+        FROM "Record" r JOIN "Battle" b ON b.id = r."battleId"
+        WHERE r."playerId" = ${id} AND (r.stats->>'left') IS DISTINCT FROM 'true'`
+      return { bound: best.bound, achievements: earnedAchievements(best) }
+    },
     async save(r: Result) {
       await client.$transaction(async (tx) => {
+        const { team, at, ...battle } = r
+        const inserted = await tx.battle.createMany({
+          data: { ...battle, at: new Date(at) },
+          skipDuplicates: true
+        })
+        if (!inserted.count) return
         for (const p of r.team)
           await tx.cultivator.upsert({
             where: { id: p.id },
             create: { id: p.id, name: p.name },
             update: { name: p.name }
           })
-        await tx.battle.upsert({
-          where: { id: r.id },
-          update: {},
-          create: {
-            id: r.id,
-            at: new Date(r.at),
-            won: r.won,
-            reason: r.reason,
-            seconds: r.seconds,
-            records: { create: r.team.map((p) => ({ playerId: p.id, stats: { ...p } })) }
-          }
+        await tx.record.createMany({
+          data: team.map((p) => ({ battleId: r.id, playerId: p.id, stats: { ...p } }))
         })
       })
     },
@@ -40,7 +76,7 @@ export function database(url: string) {
       return rows.map(({ records, at, ...r }) => ({
         ...r,
         at: at.toISOString(),
-        team: records.map((o) => o.stats as unknown as Stats)
+        team: records.map((o) => readStats(o.stats)).sort((a, b) => a.slot - b.slot)
       }))
     },
     close: () => client.$disconnect()

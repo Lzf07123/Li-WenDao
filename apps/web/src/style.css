@@ -177,6 +177,11 @@ footer button {
   background: #f0daac70;
   margin: 0 4px;
 }
+.status button {
+  color: var(--gold);
+  padding: 8px 0;
+  gap: 5px;
+}
 .green {
   color: #84eaba !important;
 }
@@ -268,7 +273,30 @@ h1 em {
 }
 .identity {
   padding-left: 1em;
-  margin-bottom: 1.15em;
+  margin-bottom: 0.48em;
+}
+.school {
+  width: 100%;
+  min-height: 2.75em;
+  padding: 0.46em 0.9em;
+  gap: 0.6em;
+  background: linear-gradient(90deg, #061d2de6, #082733df);
+  color: var(--gold);
+  border: 1px solid #e4c89196;
+  border-radius: 4px;
+  margin-bottom: 0.95em;
+}
+.school span {
+  margin-left: auto;
+  font: 0.88em var(--sans);
+  color: var(--ivory);
+}
+.school svg {
+  width: 1.08em;
+  height: 1.08em;
+}
+.school:hover {
+  border-color: var(--gold);
 }
 .identity:focus-within,
 .code:focus {
@@ -381,17 +409,18 @@ h1 em {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 1.4em;
-  margin-top: 1.53em;
+  gap: 0.72em;
+  margin-top: 1.12em;
   white-space: nowrap;
   filter: drop-shadow(0 2px 2px #00141c);
 }
 .links button {
   color: #ffe9bc;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
+  gap: 0.35em;
   font-weight: 600;
   padding: 0.37em 0;
-  font-size: 1.06em;
+  font-size: 0.96em;
 }
 .links i {
   width: 1px;
@@ -572,6 +601,7 @@ h1 em {
   font: 15px var(--sans);
 }
 .seat span {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -582,6 +612,17 @@ h1 em {
 .seat small {
   margin-left: auto;
   flex-shrink: 0;
+}
+.seat-name {
+  min-width: 0;
+}
+.seat-name small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 .empty {
   border: 1px dashed #ac996155;
@@ -666,7 +707,9 @@ input[type='range'] {
 input {
   accent-color: var(--gold);
 }
-.manual {
+.manual,
+.loadout,
+.archive {
   width: min(550px, 94vw);
 }
 .library {
@@ -798,6 +841,14 @@ input {
   .tools {
     top: 14px;
   }
+  .seat {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+  .status {
+    font-size: 12px;
+    gap: 6px;
+  }
 }
 @media (max-height: 540px) and (orientation: landscape) {
   .menu {
@@ -864,5 +915,14 @@ input {
   }
   .menu .logo {
     font-size: 0.6em;
+  }
+}
+@media (max-width: 360px) {
+  .status {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .status b {
+    margin: 0 2px;
   }
 }

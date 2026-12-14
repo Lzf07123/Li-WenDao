@@ -1,12 +1,19 @@
 import { io, type Socket } from 'socket.io-client'
 import { computed, ref, shallowRef } from 'vue'
-import type { Frame, Notices, Requests, Room, Result } from '../../../packages/protocol'
+import type { Frame, Notices, Profile, Requests, Room, Result } from '../../../packages/protocol'
+import {
+  defaultLoadout,
+  isRelic,
+  isSect,
+  relics,
+  type Achievement,
+  type Loadout
+} from '../../../packages/game-config'
+import { identity } from './identity'
 import { sound } from './sound'
-const randomKey = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(24)), (x) => x.toString(16).padStart(2, '0')).join('')
-const identity = localStorage.wdKey || (localStorage.wdKey = randomKey())
+const credentials = identity(localStorage, sessionStorage)
 const socket: Socket<Notices, Requests> = io({
-  auth: { key: sessionStorage.wdTemporary || identity },
+  auth: (done) => done(credentials.auth()),
   autoConnect: false
 })
 export const room = ref<Room | null>(null),
@@ -17,6 +24,10 @@ export const room = ref<Room | null>(null),
 export const frame = shallowRef<Frame>(),
   result = shallowRef<Result>(),
   history = ref<Result[]>([])
+export const profile = shallowRef<Profile>(),
+  unlocked = ref<Achievement[]>([]),
+  selection = ref<Loadout>({ ...defaultLoadout }),
+  temporary = ref(credentials.temporary)
 export const me = computed(() => frame.value?.players.find((p) => p.id === self.value))
 export const host = computed(() => room.value?.host === self.value)
 export const member = computed(() => room.value?.members.find((p) => p.id === self.value))
@@ -27,9 +38,11 @@ export function toast(s: string) {
   timeout = window.setTimeout(() => (message.value = ''), 3200)
 }
 socket.on('connect_error', (e) => {
-  if (e.message === 'occupied' || e.message === 'identity') {
-    sessionStorage.wdTemporary = randomKey()
-    socket.auth = { key: sessionStorage.wdTemporary }
+  if (e.message === 'unavailable') {
+    toast('修行记录暂时无法读取，正在重试')
+    window.setTimeout(() => socket.connect(), 2000)
+  } else if (['occupied', 'identity', 'account', 'bound'].includes(e.message)) {
+    toast(credentials.recover(e.message))
     socket.connect()
   }
 })
@@ -38,13 +51,41 @@ socket.on('disconnect', () => {
   busy.value = false
 })
 socket.on('welcome', (id) => {
+  if (id !== self.value) {
+    profile.value = undefined
+    history.value = []
+    selection.value = { ...defaultLoadout }
+  }
+  credentials.acceptLogin()
+  temporary.value = credentials.temporary
   self.value = id
   online.value = true
 })
+socket.on('profile', (next) => {
+  if (next.bound) credentials.confirmBinding()
+  const previous = profile.value
+  if (previous && result.value)
+    unlocked.value = next.achievements.filter((key) => !previous.achievements.includes(key))
+  profile.value = next
+  if (!previous) {
+    const storage = temporary.value ? sessionStorage : localStorage
+    const sect = storage.getItem('wdSect.' + self.value)
+    const relic = storage.getItem('wdRelic.' + self.value)
+    selection.value = {
+      sect: isSect(sect) ? sect : defaultLoadout.sect,
+      relic: isRelic(relic) && next.achievements.includes(relics[relic].requires) ? relic : null
+    }
+  }
+})
 socket.on('room:state', (r) => {
   if (r?.phase !== 'play') frame.value = undefined
-  if (r?.phase !== 'end') result.value = undefined
+  if (r?.phase !== 'end') {
+    result.value = undefined
+    unlocked.value = []
+  }
   room.value = r
+  const own = member.value
+  if (own && (own.sect !== selection.value.sect || own.relic !== selection.value.relic)) remember(own)
 })
 socket.on('game:snapshot', (f) => {
   const p = f.players.find((a) => a.id === self.value)
@@ -58,10 +99,41 @@ socket.on('game:result', (r) => {
 })
 socket.on('notice', toast)
 socket.connect()
+export function accountKey() {
+  return credentials.account
+}
+export function bindAccount() {
+  if (!online.value || busy.value || room.value || profile.value?.bound) return
+  send('account:bind', { key: credentials.beginBinding() })
+}
+export function login(key: string) {
+  if (!online.value || busy.value || room.value) return
+  const value = key.replace(/[-\s]/g, '').toLowerCase()
+  if (!/^[a-f0-9]{48}$/.test(value)) return toast('请输入完整的 48 位账号密钥')
+  credentials.login(value)
+  socket.disconnect().connect()
+}
+export function logout() {
+  if (!online.value || busy.value || room.value) return
+  credentials.logout()
+  socket.disconnect().connect()
+}
+function remember({ sect, relic }: Loadout) {
+  selection.value = { sect, relic }
+  const storage = temporary.value ? sessionStorage : localStorage
+  storage.setItem('wdSect.' + self.value, sect)
+  storage.setItem('wdRelic.' + self.value, relic ?? '')
+}
+export function equip(choice: Loadout) {
+  if (!room.value) remember(choice)
+  else send('room:loadout', choice)
+}
 export function send(
   ...args:
-    | ['room:create', { name: string; solo?: boolean }]
-    | ['room:join', { code: string; name: string }]
+    | ['account:bind', Parameters<Requests['account:bind']>[0]]
+    | ['room:create', Parameters<Requests['room:create']>[0]]
+    | ['room:join', Parameters<Requests['room:join']>[0]]
+    | ['room:loadout', Loadout]
     | ['room:leave' | 'game:start' | 'game:again']
     | ['room:ready', boolean]
     | ['skill:choose', Parameters<Requests['skill:choose']>[0]]

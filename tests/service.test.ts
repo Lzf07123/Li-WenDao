@@ -1,26 +1,41 @@
-import type { Frame } from '../packages/protocol'
-function once<E extends 'welcome' | 'game:snapshot'>(s: Socket, event: E) {
-  return new Promise<[E extends 'welcome' ? string : Frame]>((resolve) => {
-    s.once(event as string, (value) => resolve([value]))
-  })
-}
 import { randomBytes } from 'node:crypto'
 import { io, type Socket } from 'socket.io-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { service } from '../apps/server/src/service'
-import type { Result } from '../packages/protocol'
+import type { Notices, Profile, Result } from '../packages/protocol'
+function once<E extends keyof Notices>(s: Socket, event: E) {
+  return new Promise<Parameters<Notices[E]>>((resolve) => {
+    s.once(event as string, (...args) => resolve(args as Parameters<Notices[E]>))
+  })
+}
 let api: ReturnType<typeof service>, url: string
 const clients: Socket[] = []
 const records: Result[] = []
+const profiles = new Map<string, Profile>()
+const accounts = new Map<string, string>()
+const beforeBind = vi.fn(async () => {})
 beforeEach(async () => {
   records.length = 0
+  profiles.clear()
+  accounts.clear()
+  beforeBind.mockReset()
   api = service(
     {
       ping: async () => {},
       save: async (r) => {
         records.push(r)
       },
-      history: async () => records
+      history: async (id) => records.filter((r) => r.team.some((p) => p.id === id)),
+      profile: async (id) => structuredClone(profiles.get(id) ?? { bound: false, achievements: [] }),
+      resolveAccount: async (hash) => accounts.get(hash),
+      bind: async (id, hash) => {
+        await beforeBind()
+        if (accounts.has(hash)) return accounts.get(hash) === id
+        if (profiles.get(id)?.bound) return false
+        accounts.set(hash, id)
+        profiles.set(id, { bound: true, achievements: profiles.get(id)?.achievements ?? [] })
+        return true
+      }
     },
     350
   )
@@ -30,9 +45,13 @@ afterEach(async () => {
   clients.splice(0).forEach((s) => s.close())
   await api.close()
 })
-async function guest(key = randomBytes(24).toString('hex')) {
-  const s = io(url, { auth: { key }, forceNew: true, transports: ['websocket'] })
+function connect(auth: Record<string, string>) {
+  const s = io(url, { auth, forceNew: true, transports: ['websocket'] })
   clients.push(s)
+  return s
+}
+async function guest(key = randomBytes(24).toString('hex')) {
+  const s = connect({ key })
   const [id] = await once(s, 'welcome')
   return {
     s,
@@ -69,6 +88,7 @@ it('isolates rooms, enforces capacity, ownership, readiness and in-game restrict
   expect(room.members.filter((m) => m.ready)).toHaveLength(1)
   await a.send('room:leave')
   expect(room.host).toBe(b.id)
+  expect(room.members[0].ready).toBe(true)
 })
 it('resumes the same character and expires a missing guest', async () => {
   const a = await guest()
@@ -82,4 +102,114 @@ it('resumes the same character and expires a missing guest', async () => {
   expect(frame.players[0].online).toBe(true)
   back.s.disconnect()
   await vi.waitFor(() => expect(api.rooms.size).toBe(0), { timeout: 1500 })
+})
+
+it('validates choices on every entry path and locks each loadout at start through reconnect and rematch', async () => {
+  const a = await guest(),
+    b = await guest()
+  for (const sect of ['constructor', '__proto__', 'fake', null, ['longhu']])
+    expect(await a.send('room:create', { name: '甲', sect })).toBeTruthy()
+  expect(await a.send('room:create', { name: '甲', relic: 'jade', achievements: ['study'] })).toBeTruthy()
+  expect(api.rooms.size).toBe(0)
+  await a.send('room:create', { name: '甲', sect: 'longhu' })
+  const room = [...api.rooms.values()][0]
+  const join = { name: '乙', code: room.code }
+  expect(await b.send('room:join', { ...join, relic: 'mirror' })).toBeTruthy()
+  await b.send('room:join', join)
+  expect(room.members[1].sect).toBe('shushan')
+  await b.send('room:ready', true)
+  expect(await b.send('room:loadout', { sect: 'baihua', relic: ['jade', 'mirror'] })).toBeTruthy()
+  expect(room.members[1].ready).toBe(true)
+  const choice = { sect: 'baihua', relic: null }
+  expect(await b.send('room:loadout', { ...choice, id: a.id, skills: { sword: 6 } })).toBeUndefined()
+  expect(room.members[1]).toMatchObject({ ...choice, ready: false, id: b.id })
+  expect(await a.send('game:start')).toBeTruthy()
+  await b.send('room:ready', true)
+  await a.send('game:start')
+  expect(await a.send('room:loadout', choice)).toBeTruthy()
+  expect(await a.send('account:bind', { key: a.key })).toBeTruthy()
+  b.s.disconnect()
+  await vi.waitFor(() => expect(room.members[1].online).toBe(false))
+  const back = await guest(b.key)
+  const [frame] = await once(back.s, 'game:snapshot')
+  expect(frame.players[0]).toMatchObject({ sect: 'longhu', skills: { thunder: 1, sword: 0 } })
+  expect(frame.players[1]).toMatchObject({ ...choice, skills: { bloom: 1, sword: 0 } })
+  room.game!.heroes.forEach((p) => (p.hp = 0))
+  api.tick()
+  expect((await back.send('history'))[0].team[1]).toMatchObject(choice)
+  await a.send('game:again')
+  expect(room.members[1]).toMatchObject({ ...choice, ready: false })
+})
+
+it('grants personal relics only after a save and binds the same history without leaking a secret', async () => {
+  const a = await guest()
+  await a.send('room:create', { name: '雷', solo: true })
+  const room = [...api.rooms.values()][0]
+  profiles.set(a.id, { bound: false, achievements: ['study'] })
+  const refreshed = once(a.s, 'profile')
+  room.game!.heroes[0].hp = 0
+  api.tick()
+  expect((await refreshed)[0].achievements).toEqual(['study'])
+  await a.send('room:leave')
+  const key = randomBytes(24).toString('hex')
+  expect(await a.send('account:bind', { key: 'bad' })).toBeTruthy()
+  expect(await a.send('account:bind', { key })).toBeUndefined()
+  expect(await a.send('account:bind', { key })).toBeUndefined()
+  expect(await a.send('account:bind', { key: '1'.repeat(48) })).toBeTruthy()
+  expect(accounts.size).toBe(1)
+  expect(accounts.has(key)).toBe(false)
+  function rejected(auth: Record<string, string>) {
+    return new Promise<string>((resolve) => connect(auth).once('connect_error', (e) => resolve(e.message)))
+  }
+  expect(await rejected({ account: key })).toBe('occupied')
+  expect(await rejected({ account: '0'.repeat(48) })).toBe('account')
+  expect(await rejected({ key: a.key })).toBe('bound')
+  a.s.close()
+  const back = connect({ account: key })
+  const [[id], [profile]] = await Promise.all([once(back, 'welcome'), once(back, 'profile')])
+  expect(id).toBe(a.id)
+  expect(profile).toEqual({ bound: true, achievements: ['study'] })
+  expect(await back.emitWithAck('history')).toEqual(records)
+  const next = once(back, 'room:state')
+  expect(await back.emitWithAck('room:create', { name: '雷', relic: 'jade' })).toBeUndefined()
+  const [state] = await next
+  expect(state!.members[0].relic).toBe('jade')
+  expect(JSON.stringify(state)).not.toContain(key)
+  expect(JSON.stringify(state)).not.toContain('achievements')
+  expect(await back.emitWithAck('room:loadout', { sect: 'shushan', relic: 'compass' })).toBeTruthy()
+})
+
+it('waits for a disconnected guest’s binding before authenticating its old key, without blocking others', async () => {
+  const a = await guest()
+  const key = randomBytes(24).toString('hex')
+  let commit!: () => void
+  beforeBind.mockReturnValueOnce(new Promise<void>((resolve) => (commit = resolve)))
+  a.s.emit('account:bind', { key }, () => {})
+  try {
+    await vi.waitFor(() => expect(beforeBind).toHaveBeenCalled())
+    a.s.close()
+    const stale = connect({ key: a.key })
+    const response = new Promise<string>((resolve) => {
+      stale.once('welcome', () => resolve('accepted'))
+      stale.once('connect_error', (e) => resolve(e.message))
+    })
+    const other = await guest()
+    expect(await other.send('history')).toEqual([])
+    commit()
+    expect(await response).toBe('bound')
+    const [id] = await once(connect({ account: key }), 'welcome')
+    expect(id).toBe(a.id)
+  } finally {
+    commit()
+  }
+})
+
+it('allows a failed binding to be retried with the same credential', async () => {
+  const a = await guest()
+  const key = randomBytes(24).toString('hex')
+  beforeBind.mockRejectedValueOnce(new Error('write failed'))
+  expect(await a.send('account:bind', { key })).toContain('重试')
+  expect(accounts.size).toBe(0)
+  expect(await a.send('account:bind', { key })).toBeUndefined()
+  expect([...accounts.values()]).toEqual([a.id])
 })

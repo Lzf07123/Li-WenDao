@@ -2,17 +2,41 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import Fastify from 'fastify'
 import { Server, type Socket } from 'socket.io'
 import { Battle } from '../../../packages/game-core'
-import { GRACE, RATE } from '../../../packages/game-config'
-import type { Member, Notices, Reply, Requests, Result, Room } from '../../../packages/protocol'
+import {
+  defaultSect,
+  GRACE,
+  isRelic,
+  isSect,
+  RATE,
+  relics,
+  RULESET_VERSION,
+  type Loadout
+} from '../../../packages/game-config'
+import type { Notices, Profile, Reply, Requests, Result, Room } from '../../../packages/protocol'
 
 interface Store {
   ping(): Promise<void>
   save(result: Result): Promise<void>
   history(id: string): Promise<Result[]>
+  profile(id: string): Promise<Profile>
+  bind(id: string, hash: string): Promise<boolean>
+  resolveAccount(hash: string): Promise<string | undefined>
 }
-type Peer = Socket<Requests, Notices>
+type Identity = { id: string; profile: Profile }
+type Peer = Socket<Requests, Notices, {}, Identity>
 type Session = Room & { game?: Battle }
 type Client = { peer?: Peer; room?: Session; timer?: NodeJS.Timeout; lastInput?: number }
+const validKey = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{48}$/.test(v)
+const digest = (s: string) => createHash('sha256').update(s).digest('hex')
+const accountHash = (key: string) => digest('account:' + key)
+
+function loadout({ sect = defaultSect, relic = null }: Partial<Loadout>, profile: Profile): Loadout | string {
+  if (!isSect(sect)) return '请选择有效门派'
+  if (relic !== null && (!isRelic(relic) || !profile.achievements.includes(relics[relic].requires)))
+    return '法宝尚未解锁或无效'
+  return { sect, relic }
+}
+
 const cleanName = (v: unknown) =>
   typeof v === 'string'
     ? Array.from(v.replace(/[\p{Cc}\p{Cf}]/gu, '').trim())
@@ -20,23 +44,41 @@ const cleanName = (v: unknown) =>
         .join('')
     : ''
 export function service(store: Store, graceMs = GRACE * 1000) {
-  const app = Fastify({ logger: process.env.NODE_ENV !== 'test', disableRequestLogging: true })
-  const io = new Server<Requests, Notices>(app.server, {
+  const app = Fastify({
+    logger: process.env.NODE_ENV !== 'test',
+    logController: new Fastify.LogController({ disableRequestLogging: true })
+  })
+  const io = new Server<Requests, Notices, {}, Identity>(app.server, {
     maxHttpBufferSize: 2048,
     pingInterval: 5000,
     pingTimeout: 6000
   })
   const clients = new Map<string, Client>()
   const rooms = new Map<string, Session>()
-  const writes = new Set<Promise<void>>()
+  // A reconnect must see its own committed binding and achievements. Unrelated rooms need not wait.
+  const writes = new Map<string, Promise<void>>()
+  function writeFor(ids: string[], commit: () => Promise<void>) {
+    const prior = ids.flatMap((id) => writes.get(id) ?? [])
+    const pending = (prior.length ? Promise.all(prior).then(commit) : commit()).finally(() => {
+      for (const id of ids) if (writes.get(id) === pending) writes.delete(id)
+    })
+    for (const id of ids) writes.set(id, pending)
+  }
   app.get('/api/health', async () => {
     await store.ping()
-    return { status: 'ok', version: '0.5.0' }
+    return { status: 'ok', version: RULESET_VERSION }
   })
 
   function broadcast(s: Session) {
     const { code, host, phase, members } = s
     for (const m of members) clients.get(m.id)?.peer?.emit('room:state', { code, host, phase, members })
+  }
+  function ensureHost(s: Session) {
+    const host =
+      s.members.find((m) => m.id === s.host && m.online) ?? s.members.find((m) => m.online) ?? s.members[0]
+    if (!host) return
+    s.host = host.id
+    if (host.online && s.phase === 'lobby') host.ready = true
   }
   function leave(c: Client, id: string) {
     const s = c.room
@@ -48,7 +90,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       p.departed = true
     }
     s.members = s.members.filter((m) => m.id !== id)
-    if (s.host === id) s.host = s.members.find((m) => m.online)?.id ?? s.members[0]?.id
+    ensureHost(s)
     if (!s.members.length) rooms.delete(s.code)
     else broadcast(s)
     c.peer?.emit('room:state', null)
@@ -56,6 +98,10 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   function start(s: Session) {
     s.phase = 'play'
     s.game = new Battle(randomUUID(), s.members)
+    app.log.info(
+      { battleId: s.game.id, version: RULESET_VERSION, players: s.members.length },
+      'battle started'
+    )
     broadcast(s)
   }
   function markOnline(s: Session, id: string, value: boolean) {
@@ -67,31 +113,48 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       hero.online = value
       hero.dir = { x: 0, y: 0 }
     }
-    if (!s.members.some((a) => a.id === s.host && a.online))
-      s.host = s.members.find((a) => a.online)?.id ?? s.host
+    ensureHost(s)
     broadcast(s)
   }
-  function attach(c: Client, id: string, s: Session, name: string) {
+  function attach(c: Client, id: string, s: Session, name: string, choice: Loadout) {
     const slot = [0, 1, 2, 3].find((i) => s.members.every((m) => m.slot !== i))!
-    s.members.push({ id, name, slot, ready: id === s.host, online: true })
+    s.members.push({ id, name, slot, ready: id === s.host, online: true, ...choice })
     c.room = s
     broadcast(s)
   }
-  io.use((sock, next) => {
-    const secret = sock.handshake.auth?.key
-    if (typeof secret !== 'string' || !/^[a-f0-9]{48}$/.test(secret)) return next(new Error('identity'))
-    const id = createHash('sha256').update(secret).digest('hex').slice(0, 24)
-    if (clients.get(id)?.peer) return next(new Error('occupied'))
-    sock.data.id = id
-    next()
+  io.use(async (sock, next) => {
+    const { key, account } = sock.handshake.auth ?? {}
+    try {
+      let id: string | undefined
+      if (account !== undefined) {
+        if (!validKey(account) || key !== undefined) return next(new Error('account'))
+        id = await store.resolveAccount(accountHash(account))
+        if (!id) return next(new Error('account'))
+      } else {
+        if (!validKey(key)) return next(new Error('identity'))
+        id = digest(key).slice(0, 24)
+      }
+      const active = clients.get(id)?.peer
+      if (active) return next(new Error(active.data.profile.bound && !account ? 'bound' : 'occupied'))
+      await writes.get(id)
+      const profile = await store.profile(id)
+      if (profile.bound && !account) return next(new Error('bound'))
+      // Another connection may have claimed the same character while storage was busy.
+      if (clients.get(id)?.peer) return next(new Error('occupied'))
+      sock.data = { id, profile }
+      next()
+    } catch {
+      next(new Error('unavailable'))
+    }
   })
   io.on('connection', (sock) => {
-    const id: string = sock.data.id
+    const { id } = sock.data
     const c: Client = clients.get(id) ?? {}
     clients.set(id, c)
     clearTimeout(c.timer)
     c.peer = sock
     sock.emit('welcome', id)
+    sock.emit('profile', sock.data.profile)
     if (c.room) {
       markOnline(c.room, id, true)
       if (c.room.game?.result) sock.emit('game:result', c.room.game.result)
@@ -110,26 +173,62 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       if (event !== 'player:input' && typeof args.at(-1) !== 'function') return
       next()
     })
+    let binding = false
+    sock.on('account:bind', (req, ack) => {
+      if (c.room || binding) return ack('请返回主菜单后再绑定')
+      if (!validKey(req?.key)) return ack('账号密钥格式无效')
+      binding = true
+      writeFor([id], async () => {
+        try {
+          if (!(await store.bind(id, accountHash(req.key)))) return ack('账号已绑定，无法更换密钥')
+          sock.data.profile.bound = true
+          sock.emit('profile', sock.data.profile)
+          ack()
+        } catch {
+          ack('账号绑定失败，请重试')
+        } finally {
+          binding = false
+        }
+      })
+    })
     sock.on('room:create', (req, ack) => {
       const name = cleanName(req?.name)
-      if (!name || c.room) return ack('请先输入道号并退出已有房间')
+      if (!name || c.room || binding) return ack('请先输入道号并退出已有房间')
+      const choice = loadout(req, sock.data.profile)
+      if (typeof choice === 'string') return ack(choice)
       let code: string
       do code = String(randomInt(100000, 1000000))
       while (rooms.has(code))
       const s: Session = { code, phase: 'lobby', host: id, members: [] }
       rooms.set(code, s)
-      attach(c, id, s, name)
+      attach(c, id, s, name, choice)
       if (req.solo === true) start(s)
       ack()
     })
     sock.on('room:join', (req, ack) => {
       const s = rooms.get(req?.code),
         name = cleanName(req?.name)
-      if (!name || c.room) return ack('请先输入道号并退出已有房间')
+      if (!name || c.room || binding) return ack('请先输入道号并退出已有房间')
       if (!s) return ack('未找到该房间，请确认房间码')
       if (s.phase !== 'lobby') return ack('对局已开始或正在结算')
       if (s.members.length >= 4) return ack('房间已满')
-      attach(c, id, s, name)
+      const choice = loadout(req, sock.data.profile)
+      if (typeof choice === 'string') return ack(choice)
+      attach(c, id, s, name, choice)
+      ack()
+    })
+    sock.on('room:loadout', (req, ack) => {
+      const s = c.room
+      if (!s || s.phase !== 'lobby') return ack('仅准备阶段可以更换门派和法宝')
+      if (!req || req.sect === undefined || req.relic === undefined) return ack('请确认门派和法宝')
+      const choice = loadout(req, sock.data.profile)
+      if (typeof choice === 'string') return ack(choice)
+      const m = s.members.find((m) => m.id === id)!
+      if (m.sect !== choice.sect || m.relic !== choice.relic) {
+        Object.assign(m, choice)
+        m.ready = s.host === id
+        broadcast(s)
+      }
       ack()
     })
     sock.on('room:leave', (ack: Reply) => {
@@ -138,7 +237,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     })
     sock.on('room:ready', (ready, ack) => {
       if (!c.room || c.room.phase !== 'lobby') return ack('不在准备阶段')
-      c.room.members.find((m) => m.id === id)!.ready = ready === true
+      c.room.members.find((m) => m.id === id)!.ready = c.room.host === id || ready === true
       broadcast(c.room)
       ack()
     })
@@ -178,7 +277,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     })
     sock.on('history', async (ack) => {
       try {
-        await Promise.all(writes)
+        await writes.get(id)
         ack(await store.history(id))
       } catch (e) {
         app.log.error(e)
@@ -197,6 +296,19 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       c.timer.unref()
     })
   })
+  async function refreshProfile(id: string) {
+    const peer = clients.get(id)?.peer
+    if (!peer) return
+    try {
+      const { achievements } = await store.profile(id)
+      if (clients.get(id)?.peer !== peer) return
+      peer.data.profile.achievements = achievements
+      peer.emit('profile', peer.data.profile)
+    } catch (err) {
+      app.log.error(err, 'profile refresh failed')
+      peer.emit('notice', '战绩已保存，成就将在重连后更新')
+    }
+  }
   function tick() {
     for (const s of rooms.values()) {
       const g = s.game
@@ -208,14 +320,23 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       if (g.result) {
         s.phase = 'end'
         const result = g.result
-        const write = store
-          .save(result)
-          .catch((err) => {
-            app.log.error(err, 'battle save failed')
-            for (const m of s.members) clients.get(m.id)?.peer?.emit('notice', '战绩保存失败')
-          })
-          .finally(() => writes.delete(write))
-        writes.add(write)
+        app.log.info(
+          { battleId: result.id, version: RULESET_VERSION, won: result.won, seconds: result.seconds },
+          'battle ended'
+        )
+        writeFor(
+          result.team.map((p) => p.id),
+          async () => {
+            try {
+              await store.save(result)
+            } catch (err) {
+              app.log.error({ err, battleId: result.id }, 'battle save failed')
+              for (const m of s.members) clients.get(m.id)?.peer?.emit('notice', '战绩保存失败')
+              return
+            }
+            await Promise.all(result.team.filter((p) => !p.left).map((p) => refreshProfile(p.id)))
+          }
+        )
         broadcast(s)
         for (const m of s.members) clients.get(m.id)?.peer?.emit('game:result', result)
       } else if (g.ticks % 2 === 0) {
@@ -243,7 +364,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       clearInterval(timer)
       io.close()
       await app.close()
-      await Promise.all(writes)
+      await Promise.all(writes.values())
       for (const c of clients.values()) clearTimeout(c.timer)
     }
   }

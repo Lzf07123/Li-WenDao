@@ -7,6 +7,7 @@ import {
   arts,
   evolutions,
   label,
+  sects,
   stages,
   tints,
   clock,
@@ -157,7 +158,9 @@ onBeforeUnmount(() => {
           <div class="avatar" :class="'a' + me.slot"></div>
           <div class="bars">
             <div class="who">
-              <b>{{ me.name }}</b
+              <b :title="sects[me.sect].name"
+                ><i :style="{ color: arts[sects[me.sect].start][3] }">{{ arts[sects[me.sect].start][2] }}</i
+                >{{ me.name }}</b
               ><span>{{ stage }} · {{ me.lv }} 重</span>
             </div>
             <div class="meter health">
@@ -167,7 +170,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="team" v-for="p in friends" :key="p.id">
-          <b :style="{ color: tints[p.slot] }">{{ p.name }}</b>
+          <b :style="{ color: tints[p.slot] }" :title="sects[p.sect].name"
+            >{{ arts[sects[p.sect].start][2] }} · {{ p.name }}</b
+          >
           <div class="meter health"><i :style="{ width: (p.hp / p.max) * 100 + '%' }" /></div>
           <span v-if="!p.hp">救援 {{ Math.ceil(3 - p.rescue) }}s</span>
         </div>
@@ -186,7 +191,7 @@ onBeforeUnmount(() => {
       <div class="notice" v-else-if="time >= 240 && time < 244">天劫降临 · 斩灭青鳞蛟王</div>
       <div class="notice" v-else-if="time < 7 && !cards">
         <Compass /> <span class="kb">WASD / 方向键移动</span><span class="touch">拖动屏幕移动</span> ·
-        自动御剑 · 拾取灵气
+        {{ sects[me.sect].style }} · 拾取灵气
       </div>
       <div class="known" v-show="!cards">
         <div v-for="k in known" :key="k" :title="label(k, me.skills[k])" :style="{ color: arts[k][3] }">
@@ -332,6 +337,10 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   max-width: 110px;
   color: var(--ivory);
+}
+.who i {
+  font: bold 1em var(--serif);
+  margin-right: 0.4em;
 }
 .health {
   height: 15px;

@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import assert from 'node:assert/strict'
 
 const clients = []
+const sects = ['shushan', 'longhu', 'baihua', 'shushan']
 const send = async (s, ...args) => assert.equal(await s.timeout(5000).emitWithAck(...args), undefined)
 const deadline = setTimeout(() => {
   console.error('Match timed out')
@@ -20,15 +21,15 @@ try {
     const [id] = await once(s, 'welcome')
     let ticket = 0,
       second = -1
-    const name = '试炼' + i
+    const player = { name: '试炼' + i, sect: sects[i] }
     if (i === 0) {
       host = s
       s.on('room:state', (r) => {
         if (r) code = r.code
       })
-      await send(s, 'room:create', { name })
+      await send(s, 'room:create', player)
     } else {
-      await send(s, 'room:join', { name, code })
+      await send(s, 'room:join', { ...player, code })
       await send(s, 'room:ready', true)
     }
     s.on('game:snapshot', (f) => {
@@ -66,10 +67,16 @@ try {
   const all = await results
   const r = all[0][0]
   assert.equal(r.team.length, 4)
+  assert.deepEqual(
+    r.team.map((p) => p.sect),
+    sects
+  )
+  assert.ok(r.team.every((p) => Number.isInteger(p.healing) && p.healing >= 0))
   for (const [a] of all) assert.deepEqual(a, r)
   console.log('Settlement', r.won, r.seconds, r.reason)
   const history = await host.timeout(5000).emitWithAck('history')
   assert.equal(history[0].id, r.id)
+  assert.deepEqual(history[0].team, r.team)
   await send(host, 'game:again')
   for (const s of clients.slice(1)) await send(s, 'room:ready', true)
   await send(host, 'game:start')

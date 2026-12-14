@@ -100,6 +100,22 @@ function effects(c: CanvasRenderingContext2D, f: Animated, t: number, details: b
     line(c, f.from, p, '#56ffe347', 7)
     line(c, f.from, p, '#adfff7', 1.4)
     blade(c, p, Math.atan2(f.y - f.from.y, f.x - f.from.x), '#70eade')
+  } else if (f.kind === 'bloom' && f.from) {
+    const progress = Math.min(k * 2.7, 1)
+    const x = lerp(f.from.x, f.x, progress)
+    const y = lerp(f.from.y, f.y, progress) - 32 * Math.sin(progress * Math.PI)
+    c.save()
+    c.translate(x, y)
+    c.rotate(k * TAU)
+    for (let i = 0; i < 5; i++) {
+      c.rotate(TAU / 5)
+      c.beginPath()
+      c.ellipse(0, 8 + 12 * k, 4, 8, 0, 0, TAU)
+      c.fillStyle = '#ffbcd7'
+      c.fill()
+    }
+    point(c, { x: 0, y: 0 }, 4, '#fff1b3')
+    c.restore()
   } else if (f.kind === 'thunder' || f.kind === 'strike') {
     const list = [
       f,
@@ -129,8 +145,9 @@ function effects(c: CanvasRenderingContext2D, f: Animated, t: number, details: b
     c.textAlign = 'center'
     c.lineWidth = 3
     c.strokeStyle = '#10121f'
-    c.fillStyle = f.kind === 'hurt' ? '#ff8261' : f.crit ? '#ffdf7b' : '#fff9dd'
-    const text = (f.kind === 'hurt' ? '−' : '') + f.value + (f.crit ? '!' : '')
+    c.fillStyle =
+      f.kind === 'heal' ? '#8effc2' : f.kind === 'hurt' ? '#ff8261' : f.crit ? '#ffdf7b' : '#fff9dd'
+    const text = (f.kind === 'heal' ? '+' : f.kind === 'hurt' ? '−' : '') + f.value + (f.crit ? '!' : '')
     c.strokeText(text, f.x, f.y - 27 - k * 51)
     c.fillText(text, f.x, f.y - 27 - k * 51)
   }
@@ -210,7 +227,7 @@ export function mount(parent: HTMLElement, source: Paint) {
       if (this.last !== f) {
         this.last = f
         this.eventsFx.push(...f.fx.map((e) => ({ ...e, born: t })))
-        if (f.fx.some((e) => e.value)) sound('hit')
+        if (f.fx.some((e) => e.value && e.kind !== 'heal')) sound('hit')
       }
       this.eventsFx = this.eventsFx.filter((fx) => t - fx.born < 450)
       this.shadows.clear()

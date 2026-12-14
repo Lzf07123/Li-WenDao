@@ -1,0 +1,100 @@
+import { readFile } from 'node:fs/promises'
+import { PGlite } from '@electric-sql/pglite'
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
+import { afterAll, beforeAll, expect, it } from 'vitest'
+import { database } from '../packages/database'
+import type { Result } from '../packages/protocol'
+import { demo } from './fixture'
+
+// Exercise the migration and the production Prisma adapter against an isolated, in-memory PostgreSQL.
+const memory = new PGlite()
+const server = new PGLiteSocketServer({ db: memory, host: '127.0.0.1', port: 0 })
+let db: ReturnType<typeof database>
+async function migrate(name: string) {
+  await memory.exec(await readFile(`packages/database/prisma/migrations/${name}/migration.sql`, 'utf8'))
+}
+beforeAll(async () => {
+  await migrate('20261213000000_init')
+  await memory.exec(`
+    INSERT INTO "Cultivator" ("id","name") VALUES ('legacy','故人');
+    INSERT INTO "Battle" VALUES ('old', '2025-01-01', true, '渡劫', 275);
+    INSERT INTO "Record" VALUES ('old','legacy',
+      '{"id":"legacy","name":"故人","slot":0,"lv":22,"kills":123,"saves":0,"taken":78,"damage":30000,"skills":{"sword":5}}');
+  `)
+  await migrate('20261214000000_account')
+  await server.start()
+  db = database(`postgresql://postgres@${server.getServerConn()}/postgres`)
+  await db.ping()
+}, 20000)
+afterAll(async () => {
+  await db?.close()
+  await server.stop()
+  await memory.close()
+})
+
+it('binds a legacy guest in place and retries without reissuing achievements or changing identity', async () => {
+  const before = await db.history('legacy')
+  expect(before[0].team[0]).toMatchObject({
+    sect: 'shushan',
+    relic: null,
+    healing: 0,
+    skills: { sword: 5, bloom: 0 }
+  })
+  const achievements = ['study', 'hunt', 'victory']
+  expect(await db.profile('legacy')).toEqual({ bound: false, achievements })
+  expect(await db.bind('legacy', 'first')).toBe(true)
+  expect(await db.bind('legacy', 'first')).toBe(true)
+  expect(await db.bind('legacy', 'other')).toBe(false)
+  expect(await db.bind('different', 'first')).toBe(false)
+  expect(await db.resolveAccount('first')).toBe('legacy')
+  expect(await db.resolveAccount('other')).toBeUndefined()
+  expect(await db.profile('legacy')).toEqual({ bound: true, achievements })
+  expect(await db.history('legacy')).toEqual(before)
+  expect(await db.history('different')).toEqual([])
+})
+
+it('counts only committed personal results, once per battle, even beyond the 20 most recent', async () => {
+  const g = demo(3)
+  const [healer, ally, leaver] = g.heroes
+  healer.healing = 60
+  ally.saves = 1
+  leaver.kills = 100
+  leaver.departed = true
+  for (const p of g.heroes) p.hp = 0
+  g.step()
+  const result = g.result!
+  await db.save(result)
+  await db.save({ ...result, won: true })
+  expect(await db.history(healer.id)).toEqual([result])
+  expect(await db.profile(healer.id)).toEqual({ bound: false, achievements: ['aid'] })
+  expect((await db.profile(ally.id)).achievements).toEqual(['aid'])
+  expect((await db.profile(leaver.id)).achievements).toEqual([])
+  for (let i = 1; i <= 20; i++) {
+    const next: Result = {
+      ...result,
+      id: 'later-' + i,
+      at: new Date(Date.parse(result.at) + i * 1000).toISOString(),
+      team: [{ ...result.team[0], healing: 0 }]
+    }
+    await db.save(next)
+  }
+  const rows = await db.history(healer.id)
+  expect(rows).toHaveLength(20)
+  expect(rows[0].id).toBe('later-20')
+  expect(rows.some((r) => r.id === result.id)).toBe(false)
+  expect((await db.profile(healer.id)).achievements).toEqual(['aid'])
+})
+
+it('rolls back a partial settlement and allows the original battle ID to be retried', async () => {
+  const g = demo()
+  g.heroes[0].hp = 0
+  g.step()
+  const player = { ...g.result!.team[0], id: 'retry-player', lv: 5, kills: 100, healing: 59 }
+  const result = { ...g.result!, id: 'retry-battle', team: [player] }
+  await expect(db.save({ ...result, team: [player, player] })).rejects.toMatchObject({ code: 'P2002' })
+  expect(await db.history(player.id)).toEqual([])
+  expect((await db.profile(player.id)).achievements).toEqual([])
+  await db.save(result)
+  expect(await db.history(player.id)).toEqual([result])
+  expect((await db.profile(player.id)).achievements).toEqual(['study', 'hunt'])
+})
