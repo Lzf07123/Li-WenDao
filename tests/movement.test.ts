@@ -184,6 +184,120 @@ describe('移动指令流', () => {
 })
 
 describe('战场移动显示', () => {
+  it.each([
+    { fps: 30, stride: 6, lag: 6, delays: [0] },
+    { fps: 60, stride: 6, lag: 6, delays: [0] },
+    { fps: 144, stride: 10, lag: 10, delays: [0] },
+    { fps: 60, stride: 2, lag: 8, delays: [0, 0, 110, 80, 20, 10, 0, 130, 60, 0, 0, 0] }
+  ])('$fps Hz 高延迟下每 $stride 步收包，直行和远端移动不随收包停顿', ({ fps, stride, lag, delays }) => {
+    const game = demo(2)
+    const [hero, friend] = game.heroes
+    const motion = new Movement()
+    const stream = new InputStream(hero.stream)
+    const packet = stream.poll(right, 0).packet!
+    game.input(friend, right)
+    let frame = game.frame(hero)
+    let local = hero.x
+    const ally = { x: friend.x, y: friend.y }
+    // 让一只怪物以每步 3 像素匀速移动，排除受击、索敌和整数取整的干扰。
+    const monster = { ...frame.enemies[0], kind: 1, x: 400, y: 800 }
+    const shown = { x: monster.x, y: monster.y }
+    frame.enemies = [monster]
+    let next = 1
+    for (let i = 0; i <= 4 * fps; i++) {
+      const now = (1000 * i) / fps
+      // 按首包为零点，lag 包含上下行。只渲染同一帧内收到的最后一包。
+      while (now >= (next * stride * 1000) / RATE + delays[(next - 1) % delays.length]) {
+        for (let j = 0; j < stride; j++) {
+          if (game.ticks === lag) game.input(hero, packet)
+          game.step()
+        }
+        frame = game.frame(hero)
+        frame.enemies = [{ ...monster, x: monster.x + game.ticks * 3 }]
+        stream.acknowledge(frame.input)
+        next++
+      }
+      motion.update(now, frame, frame.players[0], stream.read(right))
+      const target = motion.teammate(frame.players[1], ally)
+      const dx = (target.x - ally.x) * target.blend
+      const enemy = motion.enemy(frame.enemies[0], shown)
+      const step = (enemy.x - shown.x) * enemy.blend
+      if (i > fps) {
+        expect((motion.local!.x - local) * fps).toBeCloseTo(pace(0))
+        expect(step * fps).toBeCloseTo(RATE * 3)
+        // 首包迟到后队友仍按 1.25 倍限速追赶，追平后恢复匀速。
+        expect(dx * fps).toBeGreaterThanOrEqual(pace(0) - 1e-6)
+        expect(dx * fps).toBeLessThanOrEqual(pace(0) * 1.25 + 1e-6)
+        if (i > 1.5 * fps) expect(dx * fps).toBeCloseTo(pace(0))
+      }
+      local = motion.local!.x
+      ally.x += dx
+      shown.x += step
+    }
+  })
+
+  it.each([55, 58])('长轮询在第 %i 步后反向，跨过折返点的快照不能让镜头停住', (turnTick) => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const motion = new Movement()
+    const stream = new InputStream(hero.stream)
+    const left = { x: -1, y: 0 }
+    let packet = stream.poll(right, 0).packet!
+    let frame = game.frame(hero)
+    for (let i = 0; i <= 180; i++) {
+      const now = (i * 1000) / 60
+      if (i === 80) packet = stream.poll(left, now).packet!
+      if (i && i % 20 === 0) {
+        for (let j = 0; j < 10; j++) {
+          // 第 55 步后反向时，第 50、60 步快照坐标相同，确认序号不同。
+          if (game.ticks === 10 || game.ticks === turnTick) game.input(hero, packet)
+          game.step()
+        }
+        frame = game.frame(hero)
+        stream.acknowledge(frame.input)
+      }
+      const x = motion.local?.x ?? hero.x
+      motion.update(now, frame, frame.players[0], stream.read(i < 80 ? right : left))
+      if (i >= 80) {
+        expect(x - motion.local!.x).toBeGreaterThanOrEqual((pace(0) * 0.899) / 60)
+        expect(x - motion.local!.x).toBeLessThanOrEqual((pace(0) * 1.101) / 60)
+      }
+    }
+  })
+
+  it('首领突进不外推，断流后角色和怪物都不能无限移动', () => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const motion = new Movement()
+    const stream = new InputStream(hero.stream)
+    game.input(hero, stream.poll(right, 0).packet!)
+    const first = game.frame(hero)
+    const boss = { ...first.enemies[0], kind: 4, x: 400 }
+    const wolf = { ...first.enemies[1], kind: 1, x: 600 }
+    first.enemies = [boss, wolf]
+    motion.update(0, first, first.players[0], stream.read(right))
+    for (let i = 0; i < 10; i++) game.step()
+    const frame = game.frame(hero)
+    frame.enemies = [
+      { ...wolf, x: 630 },
+      { ...boss, x: 780 }
+    ]
+    stream.acknowledge(frame.input)
+    for (let i = 1; i <= 90; i++) {
+      const f = i < 20 ? first : frame
+      motion.update((i * 1000) / 60, f, f.players[0], stream.read(right))
+    }
+    const x = motion.local!.x
+    const target = motion.enemy(frame.enemies[0], wolf)
+    expect(x - hero.x).toBeLessThanOrEqual(pace(0) * 0.4 + 1e-6)
+    expect(target.x).toBeGreaterThan(630)
+    expect(target.x).toBeLessThan(660)
+    motion.update(3000, frame, frame.players[0], stream.read(right))
+    expect(motion.local!.x).toBe(x)
+    expect(motion.enemy(frame.enemies[0], wolf).x).toBe(target.x)
+    expect(motion.enemy(frame.enemies[1], boss).x).toBe(780)
+  })
+
   it('触控回调略晚于动画帧时间戳时，起步和反向都不空等一帧', () => {
     const game = demo()
     const frame = game.frame(game.heroes[0])
