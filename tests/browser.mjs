@@ -67,6 +67,14 @@ try {
   await snap(host, 'battle')
   await snap(mobile, 'touch')
   assert.equal(await host.locator('.team').count(), 3)
+  for (const viewport of [
+    { width: 844, height: 390 },
+    { width: 390, height: 844 }
+  ]) {
+    await mobile.setViewportSize(viewport)
+    await mobile.locator(`.field canvas[width="${viewport.width}"][height="${viewport.height}"]`).waitFor()
+    if (viewport.width > viewport.height) await snap(mobile, 'landscape')
+  }
   await mobile.reload()
   await mobile.locator('.field canvas').waitFor()
   await host.locator('.team:nth-of-type(4)').waitFor()

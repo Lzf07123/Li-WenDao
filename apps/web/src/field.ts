@@ -381,5 +381,17 @@ export function mount(parent: HTMLElement, source: Paint) {
     input: { keyboard: false, mouse: false, touch: false },
     fps: { target: 60 }
   })
-  return () => app.destroy(true)
+  // 旋转屏幕时 Phaser 可能先用旧尺寸刷新，再更新容器缓存，导致画布落后一次旋转。
+  const resize = new ResizeObserver(() => {
+    const { clientWidth, clientHeight } = parent
+    if (!app.canvas || !clientWidth || !clientHeight) return
+    if (app.canvas.width === clientWidth && app.canvas.height === clientHeight) return
+    app.scale.getParentBounds()
+    app.scale.refresh()
+  })
+  resize.observe(parent)
+  return () => {
+    resize.disconnect()
+    app.destroy(true)
+  }
 }
