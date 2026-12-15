@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { InputStream } from '../apps/web/src/commands'
 import { direction, dragStick, stickRadius } from '../apps/web/src/controls'
 import { Movement } from '../apps/web/src/movement'
 import { EDGE, MID, RATE, SIZE, pace } from '../packages/game-config'
+import type { Input } from '../packages/protocol'
 import { demo } from './fixture'
 
 const right = { x: 1, y: 0 }
@@ -36,7 +38,270 @@ describe('移动输入', () => {
   })
 })
 
+describe('移动指令流', () => {
+  it('起步、急转和松手立即发，同向微调只发最新值，确认后减少保活', () => {
+    const stream = new InputStream(7)
+    expect(stream.poll(stop, 0)).toEqual({})
+    const first = stream.poll(right, 0, true)
+    expect(first).toEqual({ packet: { ...right, stream: 7, seq: 1 }, reliable: true, delay: 50 })
+    expect(stream.poll({ x: 1, y: 0.1 }, 10, true).packet).toBeUndefined()
+    const next = stream.poll({ x: 0.8, y: 0.6 }, 34, true)
+    expect(next.packet).toEqual({ x: 0.8, y: 0.6, stream: 7, seq: 2 })
+    expect(next.reliable).toBe(false)
+    const left = { x: -1, y: 0 }
+    const turn = stream.poll(left, 35, true)
+    expect(turn.reliable).toBe(true)
+    expect(turn.packet?.seq).toBe(3)
+    stream.acknowledge({ seq: 3, tick: 1 })
+    stream.acknowledge({ seq: 1, tick: 0 })
+    expect(stream.read(left).commands).toEqual([{ ...left, at: 35, seq: 3 }])
+    expect(stream.poll(left, 85)).toEqual({ delay: 50 })
+    expect(stream.poll(left, 135)).toEqual({ packet: turn.packet, reliable: false, delay: 100 })
+    const release = stream.poll(stop, 135)
+    expect(release).toEqual({ packet: { ...stop, stream: 7, seq: 4 }, reliable: true, delay: 50 })
+    stream.acknowledge({ seq: 4, tick: 5 })
+    expect(stream.poll(stop, 185)).toEqual({})
+  })
+
+  it('首个停步包丢失时补发，超过 400 毫秒停止重试，旧保活不能复活移动', () => {
+    const g = demo()
+    const p = g.heroes[0]
+    const stream = new InputStream(p.stream)
+    const start = stream.poll(right, 0).packet!
+    g.input(p, start)
+    g.step()
+    const release = stream.poll(stop, 40)
+    const retry = stream.poll(stop, 90)
+    expect(retry.packet).toEqual(release.packet)
+    expect(retry.reliable).toBe(false)
+    g.input(p, retry.packet!)
+    expect(g.input(p, start)).toBe(false)
+    g.step()
+    expect(g.frame(p).input).toEqual({ seq: 2, tick: 1 })
+    expect(p.x).toBe(MID + pace(0) / RATE)
+    expect(stream.poll(stop, 440)).toEqual({})
+  })
+
+  it('长时间无确认时限制历史长度，确认跳过中间指令只留下回放起点和新方向', () => {
+    const stream = new InputStream(9)
+    for (let i = 0; i < 80; i++) stream.poll(i % 2 ? stop : right, i * 20)
+    expect(stream.read(stop).commands).toHaveLength(32)
+    stream.acknowledge({ seq: 100, tick: 10 })
+    stream.acknowledge({ seq: 2, tick: 10 })
+    stream.acknowledge({ seq: 79, tick: 45 })
+    expect(stream.read(stop).commands?.map((c) => c.seq)).toEqual([79, 80])
+  })
+
+  it('旧服务器未声明输入流时沿用时间标记和旧保活节奏', () => {
+    const stream = new InputStream()
+    const first = stream.poll(right, 42.1)
+    expect(first.packet).toEqual({ ...right, at: 42 })
+    expect(stream.read(right).commands).toBeUndefined()
+    expect(stream.poll(right, 92.1).packet).toEqual(first.packet)
+    expect(stream.poll(stop, 100).delay).toBeUndefined()
+  })
+
+  it('仅上行超时换流时保留镜头位置，持续按住的方向重新编号，恢复后不倒退', () => {
+    const game = demo()
+    const p = game.heroes[0]
+    const motion = new Movement()
+    let stream = new InputStream(p.stream)
+    let move = stream.poll(right, 0).packet!
+    let frame = game.frame(p)
+    motion.update(0, frame, frame.players[0], stream.read(right))
+    for (let tick = 1; tick <= 30; tick++) {
+      const now = (tick * 1000) / RATE
+      if (tick === 4 || tick === 20) game.input(p, move)
+      if (tick === 16) game.resetInput(p, 8)
+      game.step()
+      if (tick % 2 === 0) {
+        frame = game.frame(p)
+        if (frame.stream !== stream.stream) {
+          stream = new InputStream(frame.stream)
+          move = stream.poll(right, now).packet!
+          expect(move).toEqual({ ...right, seq: 1, stream: 8 })
+        }
+        stream.acknowledge(frame.input)
+      }
+      const x = motion.local!.x
+      motion.update(now, frame, frame.players[0], stream.read(right))
+      expect(motion.local!.x - x).toBeGreaterThanOrEqual((0.899 * pace(0)) / RATE)
+    }
+    expect(frame.input).toEqual({ seq: 1, tick: 19 })
+  })
+
+  it.each([30, 60, 144])('%i Hz 连续转向遇到合并输入与快照抖动，回放不重复计算已模拟时间', (fps) => {
+    const game = demo()
+    const p = game.heroes[0]
+    const stream = new InputStream(p.stream)
+    const motion = new Movement()
+    const pending: { tick: number; packet: Input }[] = []
+    const step = 1000 / RATE
+    const stick = (n: number) => ({ x: Math.cos((n * step) / 500), y: Math.sin((n * step) / 500) })
+    let frame = game.frame(p)
+    let sample = 0
+    const path = [{ x: p.x, y: p.y }]
+    const shown = []
+    const speeds: number[] = []
+    function simulate() {
+      while (pending[0]?.tick <= game.ticks) game.input(p, pending.shift()!.packet)
+      game.step()
+      // 扣除起步前的三步上行延迟，保留合并输入后服务器实际走出的路径。
+      if (game.ticks > 3) path.push({ x: p.x, y: p.y })
+    }
+    for (let i = 0; i <= 4 * fps; i++) {
+      const now = (1000 * i) / fps
+      while (sample * fps <= i * RATE) {
+        const packet = stream.poll(stick(sample), sample * step, true).packet!
+        // 常规上行 100 ms。每七个输入中的第二个晚一步，与后续输入同时到达。
+        pending.push({ tick: sample + 3 + (sample % 7 === 1 ? 1 : 0), packet })
+        sample++
+      }
+      while (now + 1e-6 >= (game.ticks + 2) * step + (game.ticks % 4 ? 40 : 0)) {
+        simulate()
+        simulate()
+        frame = game.frame(p)
+        stream.acknowledge(frame.input)
+      }
+      const last = motion.local
+      motion.update(now, frame, frame.players[0], stream.read(stick(sample - 1)))
+      if (!last || i < fps / 2) continue
+      const { x, y } = motion.local!
+      shown.push({ x, y, tick: (i * RATE) / fps })
+      speeds.push(Math.abs(Math.hypot(x - last.x, y - last.y) * fps - pace(0)))
+    }
+    while (game.ticks < 4 * RATE + 3) simulate()
+    const errors = shown.map(({ x, y, tick }) => {
+      const a = path[Math.floor(tick)]
+      const b = path[Math.ceil(tick)]
+      const t = tick % 1
+      return Math.hypot(x - a.x - t * (b.x - a.x), y - a.y - t * (b.y - a.y))
+    })
+    const p95 = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length * 0.95)]
+    expect(p95(errors)).toBeLessThan(1.5)
+    expect(p95(speeds)).toBeLessThan(3)
+  })
+})
+
 describe('战场移动显示', () => {
+  it('触控回调略晚于动画帧时间戳时，起步和反向都不空等一帧', () => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const p = frame.players[0]
+    const motion = new Movement()
+    motion.update(0, frame, p, stop)
+    motion.update(16, frame, p, { ...right, at: 18 })
+    expect(motion.local!.x).toBeCloseTo(MID + pace(0) * 0.016)
+    motion.update(32, frame, p, { x: -1, y: 0, at: 34 })
+    expect(motion.local!.x).toBeCloseTo(MID)
+  })
+
+  it.each([stop, right])('长帧末尾才按下的方向只从按键时刻算起，原方向 $x', (before) => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const p = frame.players[0]
+    const motion = new Movement()
+    motion.update(0, frame, p, before)
+    motion.update(16, frame, p, before)
+    const x = motion.local!.x
+    const left = { x: -1, y: 0, at: 111 }
+    motion.update(116, frame, p, left)
+    expect(motion.local!.x).toBeCloseTo(x - pace(0) * 0.005)
+    motion.update(132, frame, p, left)
+    expect(motion.local!.x).toBeCloseTo(x - pace(0) * 0.021)
+  })
+
+  it.each([30, 60, 144])('%i Hz 已确认的持续移动漏三包，间隔八步的快照不会触发重置', (fps) => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const dir = { ...right, at: 0 }
+    const motion = new Movement()
+    let frame = game.frame(hero)
+    for (let i = 0; i <= fps; i++) {
+      // 输入晚两步生效，第 4 步后直到第 12 步才收到新快照。
+      while ((game.ticks + 1) * fps <= i * RATE) {
+        if (game.ticks === 2) game.input(hero, dir)
+        game.step()
+        if (game.ticks % 2 === 0 && (game.ticks <= 4 || game.ticks >= 12)) frame = game.frame(hero)
+      }
+      motion.update((i * 1000) / fps, frame, frame.players[0], dir)
+      expect(motion.local!.x).toBeCloseTo(MID + (i * pace(0)) / fps)
+    }
+  })
+
+  it.each([30, 60, 144])('%i Hz 满幅摇杆绕圈不会持续降速或偏离服务器轨迹', (fps) => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const motion = new Movement()
+    let frame = game.frame(hero)
+    const stick = (tick: number) => {
+      const ms = (tick * 1000) / RATE
+      return { x: Math.cos(ms / 500), y: Math.sin(ms / 500), at: Math.round(ms) }
+    }
+    let travel = 0
+    for (let i = 0; i <= fps * 4; i++) {
+      // 每步开始时采样一次摇杆，渲染帧读到的是此刻最新的方向。
+      while ((game.ticks + 1) * fps <= i * RATE) {
+        game.input(hero, stick(game.ticks))
+        game.step()
+        if (game.ticks % 2 === 0) frame = game.frame(hero)
+      }
+      const last = motion.local
+      motion.update((i * 1000) / fps, frame, frame.players[0], stick(game.ticks))
+      const p = motion.local!
+      if (last) travel += Math.hypot(p.x - last.x, p.y - last.y)
+      if (i % fps === 0) expect(Math.hypot(p.x - hero.x, p.y - hero.y)).toBeLessThan(pace(0) / RATE)
+    }
+    expect(Math.abs(travel / 4 - pace(0))).toBeLessThan(pace(0) * 0.02)
+  })
+
+  it('队友短暂断流后分帧追上，不能在收包时跳过一大段路', () => {
+    const game = demo(2)
+    const [hero, friend] = game.heroes
+    const shown = { x: friend.x, y: friend.y }
+    const motion = new Movement()
+    let frame = game.frame(hero)
+    game.input(friend, right)
+    for (let i = 0; i <= 90; i++) {
+      while ((game.ticks + 2) * 2 <= i && (i <= 8 || i >= 25)) {
+        game.step()
+        game.step()
+        frame = game.frame(hero)
+      }
+      motion.update((i * 1000) / 60, frame, frame.players[0], stop)
+      const target = motion.teammate(frame.players[1], shown)
+      const dx = (target.x - shown.x) * target.blend
+      expect(dx).toBeGreaterThanOrEqual(0)
+      expect(dx).toBeLessThanOrEqual((pace(0) * 1.25) / 60 + 1e-6)
+      shown.x += dx
+      if (i > 65) expect(dx).toBeCloseTo(pace(0) / 60)
+    }
+  })
+
+  it('队友轻推摇杆每包不足一像素时，连续三秒不能误判停步', () => {
+    const game = demo(2)
+    const [hero, friend] = game.heroes
+    const motion = new Movement()
+    const shown = { x: friend.x, y: friend.y }
+    let frame = game.frame(hero)
+    game.input(friend, { stream: friend.stream, seq: 1, x: 0.03, y: 0 })
+    for (let i = 0; i < 4 * 60; i++) {
+      if (i && i % 4 === 0) {
+        game.step()
+        game.step()
+        frame = game.frame(hero)
+      }
+      motion.update((i * 1000) / 60, frame, frame.players[0], stop)
+      const target = motion.teammate(frame.players[1], shown)
+      const dx = (target.x - shown.x) * target.blend
+      shown.x += dx
+      if (i >= 60) {
+        expect(target.resting).toBe(false)
+        expect(dx).toBeCloseTo((pace(0) * 0.03) / 60)
+      }
+    }
+  })
+
   it.each([30, 60, 144])('%i Hz 输入晚三个逻辑步生效，起步、反向、转弯和松手不回拉', (fps) => {
     const game = demo()
     const hero = game.heroes[0]
@@ -118,12 +383,16 @@ describe('战场移动显示', () => {
     }
   })
 
-  it.each([60, 144])('%i Hz 快照延迟或合并到达时，连续直行的角色不减速也不追帧', (fps) => {
+  it.each(
+    [60, 120, 144].flatMap((fps) => [
+      { fps, mode: '合并到达', delays: [0, 0, 89, 11, 0, 52] },
+      { fps, mode: '连续抖动', delays: [0, 0, 35, 44, 55, 10, 0, 29, 0] }
+    ])
+  )('$fps Hz 快照$mode 时，连续直行的角色不减速也不追帧', ({ fps, delays }) => {
     const game = demo(2)
     const [hero, friend] = game.heroes
     const motion = new Movement()
     const step = pace(0) / fps
-    const delays = [0, 0, 89, 11, 0, 52]
     let frame = game.frame(hero)
     let local = hero.x
     let teammate = friend.x

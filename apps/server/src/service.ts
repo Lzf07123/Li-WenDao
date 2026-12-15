@@ -55,6 +55,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   })
   const clients = new Map<string, Client>()
   const rooms = new Map<string, Session>()
+  let nextStream = 0
   // A reconnect must see its own committed binding and achievements. Unrelated rooms need not wait.
   const writes = new Map<string, Promise<void>>()
   function writeFor(ids: string[], commit: () => Promise<void>) {
@@ -98,6 +99,10 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   function start(s: Session) {
     s.phase = 'play'
     s.game = new Battle(randomUUID(), s.members)
+    for (const p of s.game.heroes) {
+      s.game.resetInput(p, ++nextStream)
+      clients.get(p.id)!.lastInput = undefined
+    }
     app.log.info(
       { battleId: s.game.id, version: RULESET_VERSION, players: s.members.length },
       'battle started'
@@ -109,10 +114,10 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     m.online = value
     if (!value) m.ready = false
     const hero = s.game?.heroes.find((h) => h.id === id)
-    if (hero) {
+    if (hero && s.game) {
       hero.online = value
-      hero.dir = { x: 0, y: 0 }
-      hero.input = undefined
+      s.game.resetInput(hero, ++nextStream)
+      clients.get(id)!.lastInput = undefined
     }
     ensureHost(s)
     broadcast(s)
@@ -264,9 +269,9 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     sock.on('player:input', (dir) => {
       const game = c.room?.game,
         p = game?.heroes.find((h) => h.id === id)
-      if (game && p && dir && p.online) {
-        game.input(p, dir)
-        c.lastInput = Date.now()
+      if (c.peer === sock && game && !game.result && p?.online && dir && game.input(p, dir)) {
+        // 已停步的序号继续用于拒绝旧包，直到下次起步或离开本局。
+        c.lastInput = dir.seq !== undefined && !dir.x && !dir.y ? undefined : performance.now()
       }
     })
     sock.on('skill:choose', (req, ack) => {
@@ -311,13 +316,17 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     }
   }
   function tick() {
+    const now = performance.now()
     for (const s of rooms.values()) {
       const g = s.game
       if (s.phase !== 'play' || !g) continue
       for (const p of g.heroes) {
-        if (Date.now() - (clients.get(p.id)?.lastInput ?? 0) > 400) {
-          p.dir = { x: 0, y: 0 }
-          p.input = undefined
+        if (!p.online || p.departed) continue
+        const c = clients.get(p.id)
+        if (c?.lastInput !== undefined && now - c.lastInput > 400) {
+          // 换流后，断流期间积压的移动包不能重新启动角色。
+          g.resetInput(p, ++nextStream)
+          c.lastInput = undefined
         }
       }
       g.step()

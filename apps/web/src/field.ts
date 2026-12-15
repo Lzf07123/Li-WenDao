@@ -1,17 +1,18 @@
 import Phaser from 'phaser'
 import { isReaction, MID, reactions, SIZE, tints } from '../../../packages/game-config'
-import type { Body, Frame, Input, Pt, Unit, Effect } from '../../../packages/protocol'
+import type { Body, Frame, Pt, Unit, Effect } from '../../../packages/protocol'
+import type { LocalInput } from './commands'
 import { Movement } from './movement'
 import { sound } from './sound'
 
 type Paint = {
   frame: () => Frame | undefined
   me: () => Body | undefined
-  dir: () => Input
+  dir: () => LocalInput
   details: () => boolean
   motion: () => boolean
 }
-type PlayerSprite = Phaser.GameObjects.Image
+type PlayerSprite = Phaser.GameObjects.Image & { gait?: number; phase?: number }
 type Animated = Effect & { born: number }
 const TAU = Math.PI * 2
 // Pixel cuts in the six-frame painted atlas (x,y,w,h).
@@ -187,6 +188,8 @@ export function mount(parent: HTMLElement, source: Paint) {
     current?: Frame
     eventsFx: Animated[] = []
     now = 0
+    delta = 0
+    gaitBlend = 0
     preload() {
       this.load.image('tiles', '/art/bamboo.webp')
       this.load.image('actors', '/art/sprites.webp')
@@ -206,6 +209,8 @@ export function mount(parent: HTMLElement, source: Paint) {
       if (!img) {
         img = this.spare.pop() ?? this.add.image(0, 0, 'actors', kind)
         img.setFrame(kind).setPosition(body.x, body.y).setOrigin(0.5, 0.65).setVisible(true).setFlipX(false)
+        img.gait = 0
+        img.phase = body.x * 0.006
         this.units.set(id, img)
       }
       const local = this.movement.local
@@ -217,36 +222,49 @@ export function mount(parent: HTMLElement, source: Paint) {
       // 本机朝向和步态取自输入，避免高刷新率下单帧位移过小或停步校正导致闪动。
       const facing = ally?.resting ? 0 : (input?.x ?? dx)
       if (kind !== 0 && local) img.flipX = local.x < img.x
-      else if (Math.abs(facing) > (input ? 0.05 : 1)) img.flipX = facing < 0
-      const moving = input ? !!(input.x || input.y) : !ally?.resting && dx * dx + dy * dy > 2
+      else if (Math.abs(facing) > 0.05) img.flipX = facing < 0
+      const moving = input
+        ? !!(input.x || input.y)
+        : !ally?.resting && dx * dx + dy * dy > (ally ? 0.05 ** 2 : 2)
       img.x += dx * k
       img.y += dy * k
-      const wobble =
-        source.motion() && body.hp
-          ? Math.sin(this.now * (moving ? 0.015 : 0.005) + img.x * 0.006) * (moving ? 0.055 : 0.022)
-          : 0
+      // 起停只改变步频和幅度，沿用上一帧的相位，避免角色高度突然跳变。
+      let wobble = 0
+      if (source.motion() && body.hp) {
+        img.gait = lerp(img.gait ?? 0, moving ? 1 : 0, this.gaitBlend)
+        img.phase = (img.phase ?? 0) + this.delta * lerp(0.005, 0.015, img.gait)
+        wobble = Math.sin(img.phase) * lerp(0.022, 0.055, img.gait)
+      }
       img.setDisplaySize(w, ((w * cuts[kind][3]) / cuts[kind][2]) * (1 + wobble))
       img.setAngle(body.hp ? 0 : -74)
       img.setAlpha(!body.hp || ('online' in body && !body.online) ? 0.52 : 1)
       img.setDepth(img.y + 1)
-      this.shadows.fillStyle(0x000d14, 0.43).fillEllipse(img.x, img.y + w * 0.22, w * 0.74, w * 0.27)
+      // Canvas 可直接缩放圆弧，避免 fillEllipse 为每个影子每帧生成 32 个顶点。
+      this.shadows
+        .save()
+        .translateCanvas(img.x, img.y + w * 0.22)
+        .scaleCanvas(0.74, 0.27)
+        .fillCircle(0, 0, w / 2)
+        .restore()
       if (kind === 0) {
         this.shadows
           .lineStyle(2, input ? 0x7effd6 : 0xfad77d, 0.75)
           .strokeEllipse(img.x, img.y + 18, w * 0.84, 22)
       }
     }
-    update(t: number) {
+    update(t: number, delta: number) {
       const f = source.frame()
       if (!f) return
       this.now = t
+      this.delta = delta
+      this.gaitBlend = 1 - Math.exp(-delta / 80)
       if (this.current !== f) {
         this.current = f
         this.eventsFx.push(...f.fx.map((e) => ({ ...e, born: t })))
         if (f.fx.some((e) => e.value && e.kind !== 'heal')) sound('hit')
       }
       this.eventsFx = this.eventsFx.filter((fx) => t - fx.born < 450)
-      this.shadows.clear()
+      this.shadows.clear().fillStyle(0x000d14, 0.43)
       this.live.clear()
       const local = source.me()
       const dir = source.dir()
