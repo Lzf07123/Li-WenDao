@@ -8,6 +8,7 @@ import {
   arts,
   evolutions,
   label,
+  recipes,
   sects,
   stages,
   tints,
@@ -28,6 +29,14 @@ const friends = computed(() => frame.value?.players.filter((p) => p.id !== self.
 const available = computed(() => me.value?.hp && frame.value?.options.length)
 const cards = computed(() => available.value && !hide.value && !props.covered)
 const known = computed(() => keys.filter((k) => me.value?.skills[k]))
+function comboNames(art: Art) {
+  const learned = (k: Art) => frame.value?.players.some((p) => p.online && p.skills[k])
+  return recipes
+    .filter((r) =>
+      r.source === art ? r.finishers.some(learned) : r.finishers.includes(art) && learned(r.source)
+    )
+    .map((r) => r.name)
+}
 const stage = computed(() => stages[Math.min(4, Math.floor(time.value / 60))])
 let picked = -1
 watch(
@@ -219,7 +228,12 @@ onBeforeUnmount(() => {
                 me.skills[k] === 5 ? '进化' : me.skills[k] ? '＋' + (me.skills[k] + 1) : '新'
               }}</em></strong
             >
-            <span>{{ me.skills[k] === 5 ? evolutions[k as Evo][2] : arts[k][1] }}</span>
+            <span>
+              {{ me.skills[k] === 5 ? evolutions[k as Evo][2] : arts[k][1] }}
+              <span class="combos">
+                <em v-for="name in comboNames(k)" :key="name">{{ name }}</em>
+              </span>
+            </span>
           </button>
         </div>
       </div>
@@ -529,6 +543,15 @@ onBeforeUnmount(() => {
   line-height: 1.45;
   color: #c2d5d5;
 }
+.combos {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.6em;
+}
+.pickRow .combos em {
+  font-size: inherit;
+  white-space: nowrap;
+}
 .pickRow kbd {
   position: absolute;
   top: 1px;
@@ -717,6 +740,9 @@ button.upgrade {
   }
   .pickRow span {
     font-size: 10px;
+  }
+  .combos {
+    justify-content: center;
   }
   .stick {
     top: calc(100% - 125px);

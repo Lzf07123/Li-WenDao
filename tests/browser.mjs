@@ -7,8 +7,9 @@ const browser = await chromium.launch({
 })
 const errors = []
 const url = process.env.BASE_URL ?? 'http://127.0.0.1:3000'
-mkdirSync('screenshots', { recursive: true })
-const snap = (p, name) => p.screenshot({ path: 'screenshots/' + name + '.png' })
+const screenshots = process.env.SCREENSHOT_DIR ?? 'screenshots'
+mkdirSync(screenshots, { recursive: true })
+const snap = (p, name) => p.screenshot({ path: screenshots + '/' + name + '.png', animations: 'disabled' })
 const button = (p, name) => p.getByRole('button', { name, exact: true }).click()
 async function visit(i) {
   const mobile = i === 1
@@ -41,8 +42,24 @@ try {
   await button(host, '玩法指南')
   await button(host, '查阅功法图鉴')
   await host.getByText(/进化为/).waitFor()
+  await host.getByText('五行属金 · 剑').waitFor()
+  await host.getByText('冰剑碎冰').waitFor()
+  await host.getByText('金火熔金').waitFor()
   await snap(host, 'manual')
+  await host.getByRole('button', { name: /回春诀/ }).click()
+  await host.getByText('火木燎原').waitFor()
+  await host.getByRole('button', { name: /长生诀/ }).click()
+  await host.getByText('五行属土 · 气血').waitFor()
+  assert.equal(await host.locator('.recipe').count(), 0)
   await button(host, '关闭')
+  await button(mobile, '功法图鉴')
+  await mobile.getByRole('button', { name: /玄冰诀/ }).tap()
+  await mobile.getByText('水雷传导').waitFor()
+  await mobile.getByText('水土泥沼').waitFor()
+  await mobile.getByText('冰剑碎冰').scrollIntoViewIfNeeded()
+  assert.ok(await mobile.locator('.manual').evaluate((node) => node.scrollWidth <= node.clientWidth))
+  await snap(mobile, 'manual-touch')
+  await button(mobile, '关闭')
   await button(host, '多人组队')
   await button(host, '创建房间')
   const code = await host.locator('.copy strong').innerText()
@@ -92,7 +109,7 @@ try {
   await button(host, '退出秘境')
   await button(host, '确认退出')
   assert.deepEqual(errors, [])
-  console.log('Desktop + touch + 4-player room + gameplay + refresh + solo passed')
+  console.log('Desktop + touch + reactions manual + 4-player room + gameplay + refresh + solo passed')
 } finally {
   await browser.close()
 }
