@@ -42,7 +42,9 @@ docker compose -f compose.prod.yml exec -T postgres pg_restore --clean --if-exis
 docker compose -f compose.prod.yml up -d
 ```
 
-升级前备份并保留原发布包和镜像标签。若数据库模型兼容，可切回原发布包重新构建。若不兼容，先恢复升级前的数据，再切回对应版本。当前 schema 在 packages/database/prisma，生产迁移按 migrations 目录顺序执行。CI 在推送或 PR 时测试，v 开头的版本标签额外保存三个构建镜像为工作流产物。
+升级前备份并保留原发布包和镜像标签。若数据库模型兼容，可切回原发布包重新构建。若不兼容，先恢复升级前的数据，再切回对应版本。当前 schema 在 packages/database/prisma，生产迁移按 migrations 目录顺序执行。
+
+[CI](../.github/workflows/ci.yml) 在创建或重新打开 PR、向已有 PR 推送新提交时运行。推送到 `master` 或推送 `v*` 版本标签时独立运行，版本标签还会将三个构建镜像打包为工作流产物。
 
 ### 低磁盘环境下分步启动
 
