@@ -37,6 +37,58 @@ describe('移动输入', () => {
 })
 
 describe('战场移动显示', () => {
+  it.each([30, 60, 144])('%i Hz 输入晚三个逻辑步生效，起步、反向、转弯和松手不回拉', (fps) => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const motion = new Movement()
+    const input = (ms: number) => {
+      if (ms <= 0) return stop
+      if (ms <= 1000) return { ...right, at: 0 }
+      if (ms <= 2000) return { x: -1, y: 0, at: 1000 }
+      if (ms <= 2500) return { x: 0, y: -1, at: 2000 }
+      return { ...stop, at: 2500 }
+    }
+    let frame = game.frame(hero)
+    let last = { x: hero.x, y: hero.y }
+    for (let i = 0; i <= fps * 3; i++) {
+      const now = (i * 1000) / fps
+      // 服务器收到的方向滞后 100 ms，快照另有 0～40 ms 的传输抖动。
+      while (now >= ((game.ticks + 2) * 1000) / RATE + (game.ticks % 4 ? 40 : 0)) {
+        for (let j = 0; j < 2; j++) {
+          game.input(hero, input(((game.ticks + 1) * 1000) / RATE - 100))
+          game.step()
+        }
+        frame = game.frame(hero)
+      }
+      const dir = input(now)
+      motion.update(now, frame, frame.players[0], dir)
+      const p = motion.local!
+      expect(p.x - last.x).toBeCloseTo((dir.x * pace(0)) / fps)
+      expect(p.y - last.y).toBeCloseTo((dir.y * pace(0)) / fps)
+      last = p
+    }
+    expect(last.x).toBeCloseTo(hero.x)
+    expect(last.y).toBeCloseTo(hero.y)
+  })
+
+  it.each([30, 60, 144])('%i Hz 大偏差也不能把轻推的摇杆拉向反方向', (fps) => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const p = frame.players[0]
+    const motion = new Movement()
+    const dir = { x: -0.1, y: 0 }
+    motion.update(0, frame, p, dir)
+    let x = p.x
+    const step = (pace(0) * -dir.x) / fps
+    for (let i = 1; i <= fps / 2; i++) {
+      const tick = 2 * Math.floor((i * RATE) / fps / 2)
+      const late = { ...p, x: p.x + 30 - (tick * pace(0) * -dir.x) / RATE }
+      motion.update((i * 1000) / fps, { ...frame, time: tick / RATE, players: [late] }, late, dir)
+      expect(Math.abs(x - motion.local!.x - step)).toBeLessThan(step * 0.101)
+      x = motion.local!.x
+    }
+  })
+
   it.each([30, 60, 120])('%i Hz 匀速移动时，快照晚一帧到达也不会周期性减速', (fps) => {
     const game = demo(2)
     const [hero, friend] = game.heroes
@@ -57,7 +109,8 @@ describe('战场移动显示', () => {
       }
       motion.update((i * 1000) / fps, frame, frame.players[0], right)
       expect(motion.local?.x).toBeCloseTo(start + i * step)
-      const dx = (motion.teammate(frame.players[1]).x - teammate) * motion.blend
+      const target = motion.teammate(frame.players[1], { x: teammate, y: friend.y })
+      const dx = (target.x - teammate) * target.blend
       teammate += dx
       expect(dx).toBeGreaterThanOrEqual(0)
       expect(teammate).toBeLessThanOrEqual(frame.players[1].x)
@@ -88,7 +141,8 @@ describe('战场移动显示', () => {
       motion.update(now, frame, frame.players[0], right)
       if (i) expect(motion.local!.x - local).toBeCloseTo(step)
       local = motion.local!.x
-      const dx = (motion.teammate(frame.players[1]).x - teammate) * motion.blend
+      const target = motion.teammate(frame.players[1], { x: teammate, y: friend.y })
+      const dx = (target.x - teammate) * target.blend
       teammate += dx
       if (i > fps / 2) expect(dx).toBeCloseTo(step)
     }
@@ -110,11 +164,40 @@ describe('战场移动显示', () => {
         frame = game.frame(hero)
       }
       motion.update((i * 1000) / 60, frame, frame.players[0], stop)
-      const dx = (motion.teammate(frame.players[1]).x - x) * motion.blend
+      const target = motion.teammate(frame.players[1], { x, y: friend.y })
+      const dx = (target.x - x) * target.blend
       expect(dx).toBeGreaterThanOrEqual(0)
       x += dx
     }
     expect(x).toBeCloseTo(friend.x)
+  })
+
+  it('队友的停步快照迟到时，外推过量也只分帧校正，不播放反向走路', () => {
+    const game = demo(2)
+    const [hero, friend] = game.heroes
+    const motion = new Movement()
+    let frame = game.frame(hero)
+    const shown = { x: friend.x, y: friend.y }
+    for (let i = 0; i <= 90; i++) {
+      // 第 28 帧停下，接下来两包在第 38 帧合并到达。
+      while ((game.ticks + 2) * 2 <= i && (i < 32 || i >= 38)) {
+        game.input(friend, i <= 28 ? right : stop)
+        game.step()
+        game.step()
+        frame = game.frame(hero)
+      }
+      motion.update((i * 1000) / 60, frame, frame.players[0], stop)
+      const target = motion.teammate(frame.players[1], shown)
+      const dx = (target.x - shown.x) * target.blend
+      if (i >= 38) {
+        expect(target.resting).toBe(true)
+        expect(dx).toBeLessThanOrEqual(0)
+        expect(Math.abs(dx)).toBeLessThanOrEqual(0.5 * (pace(0) / 60) + 1e-6)
+      }
+      shown.x += dx
+      if (i === 37) expect(shown.x).toBeGreaterThan(friend.x)
+    }
+    expect(shown.x).toBeCloseTo(friend.x)
   })
 
   it.each([0, -1])('延迟快照跨过停步或转向时，按当时的输入补算位移（方向 %i）', (x) => {
@@ -232,7 +315,7 @@ describe('战场移动显示', () => {
     expect(motion.local!.y - y).toBeCloseTo(pace(0) * 0.02)
   })
 
-  it('停下时忽略单个过时位置，连续快照确认较大偏差后回到服务器位置', () => {
+  it('停下时忽略单个过时位置，确认较大偏差后分帧回到服务器位置', () => {
     const game = demo()
     const frame = game.frame(game.heroes[0])
     const p = frame.players[0]
@@ -242,8 +325,15 @@ describe('战场移动显示', () => {
     const x = motion.local!.x
     motion.update(120, { ...frame, time: 2 / RATE }, p, stop)
     expect(motion.local!.x).toBe(x)
-    motion.update(180, { ...frame, time: 4 / RATE }, p, stop)
-    expect(motion.local!.x).toBe(p.x)
+    for (let i = 1; i <= 60; i++) {
+      const before = motion.local!.x
+      const tick = 2 + 2 * Math.floor(i / 4)
+      motion.update(120 + (i * 1000) / 60, { ...frame, time: tick / RATE }, p, stop)
+      expect(before - motion.local!.x).toBeGreaterThanOrEqual(0)
+      expect(before - motion.local!.x).toBeLessThanOrEqual(pace(0) / 60)
+      if (i < 4) expect(motion.local!.x).toBe(x)
+    }
+    expect(motion.local!.x).toBeCloseTo(p.x)
   })
 
   it('根据摇杆幅度、移速和实际帧间隔立即转向与停步，不修改快照', () => {
@@ -273,6 +363,51 @@ describe('战场移动显示', () => {
     expect(motion.local?.x).toBeCloseTo(MID + (pace(0) * 5) / RATE)
     motion.update(520, { ...frame, time: 0.5 }, p, right)
     expect(motion.local?.x).toBe(MID)
+  })
+
+  it('断流后先到的是积压的旧位置，不能把仍在前进的角色拉回去', () => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const frame = game.frame(hero)
+    const motion = new Movement()
+    motion.update(0, frame, frame.players[0], right)
+    motion.update(280, frame, frame.players[0], right)
+    const x = motion.local!.x
+    game.input(hero, right)
+    game.step()
+    game.step()
+    const late = game.frame(hero)
+    motion.update(300, late, late.players[0], right)
+    expect(motion.local!.x).toBeGreaterThanOrEqual(x)
+    expect(motion.local!.x - x).toBeLessThanOrEqual(pace(0) * 0.022)
+  })
+
+  it('只有上行中断时也限制预测距离，恢复后可以转身靠近服务器位置', () => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const p = frame.players[0]
+    const motion = new Movement()
+    for (let i = 0; i <= 60; i++) {
+      const snapshot = { ...frame, time: (2 * Math.floor(i / 4)) / RATE }
+      motion.update((i * 1000) / 60, snapshot, p, { ...right, at: 0 })
+    }
+    const x = motion.local!.x
+    expect(x).toBeGreaterThan(p.x)
+    expect(x - p.x).toBeLessThanOrEqual((10 * pace(0)) / RATE)
+    motion.update(1020, { ...frame, time: 1 }, p, { x: -1, y: 0, at: 1000 })
+    expect(motion.local!.x).toBeCloseTo(x - pace(0) * 0.02)
+  })
+
+  it('已贴住地图边界时，迟到的快照不会把仍按住方向键的角色拽离边界', () => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const p = { ...frame.players[0], x: SIZE - EDGE - 12 }
+    const motion = new Movement()
+    motion.update(0, frame, p, right)
+    motion.update(100, frame, p, right)
+    expect(motion.local!.x).toBe(SIZE - EDGE)
+    motion.update(120, { ...frame, time: 2 / RATE }, p, right)
+    expect(motion.local!.x).toBe(SIZE - EDGE)
   })
 
   it('遵守地图边界，倒地或离线时停止预测', () => {

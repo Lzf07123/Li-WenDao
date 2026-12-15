@@ -34,7 +34,7 @@
 - npm workspaces 共用根目录的 `package-lock.json`。通过 npm 更新依赖和锁文件，不提交 `node_modules/`、构建输出、截图、数据库备份或 `.env`。
 - 服务端裁定移动、伤害、升级和结算。战斗核心保持独立，不引入 Vue、Phaser、网络或数据库依赖。用 `RATE` 驱动固定步长，通过 `Battle` 注入随机源，便于固定种子复测。
 - 增删功法时同步检查 `game-config` 的 `active`、`passive` 和 `traits`，当前显式列出七种主动功法。验证升级候选、主动功法上限、进化条件和图鉴分类。调整 `reactions` 时核对印记时限、同目标冷却、触发顺序和 [ReactionSummary.vue](apps/web/src/ReactionSummary.vue) 的贡献明细。联动伤害不能再次触发联动。
-- 当前逻辑更新为 30 Hz，每两步发送一次快照。`shared()` 只构造公共数据，`frame()` 按玩家附加 `drops`、`options`、`ticket`。选功法时校验本人候选项和票号，拒绝重复选择。
+- 当前逻辑更新为 30 Hz，每两步发送一次快照。`shared()` 只构造公共数据，`frame()` 按玩家附加 `drops`、`options`、`ticket` 和可选的移动确认 `input`。输入时间只用于本人画面预测。选功法时校验本人候选项和票号，拒绝重复选择。
 - 改 Socket.IO 事件时一起核对 `Requests`、`Notices`、服务端 `sock.use` 的参数数量与回调校验、事件处理函数和客户端调用。新增无载荷请求要检查 `noPayload` 列表。访客密钥 `auth.key` 不进日志、链接或广播。
 - 前端通过 `shallowRef` 整体替换快照，避免逐帧深度监听实体列表。美术和字体资源随项目本地提供，保留[字体许可证](apps/web/public/art/OFL.txt)。替换精灵图时核对 `field.ts` 中的 `cuts` 裁切坐标。
 - 修改数据库结构时，在 [migrations](packages/database/prisma/migrations) 新增迁移，保留已应用的历史文件。更新模型后执行 `npm run generate`。`npm run migrate` 会向目标库应用已有迁移，执行前核对 `DATABASE_URL`。

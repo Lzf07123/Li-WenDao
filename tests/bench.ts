@@ -15,7 +15,7 @@ for (let i = 0; i < RATE * 45; i++) {
   while (g.enemies.length < 150) g.spawn(g.ticks % 4, g.ticks % 4, 490)
   for (const [j, p] of g.heroes.entries()) {
     p.hp = p.max
-    g.input(p, { x: Math.cos(g.time + j), y: Math.sin(g.time + j) })
+    g.input(p, { x: Math.cos(g.time + j), y: Math.sin(g.time + j), at: Math.round(g.time * 1000) })
   }
   const t = performance.now()
   g.step()

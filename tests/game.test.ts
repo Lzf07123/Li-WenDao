@@ -37,6 +37,27 @@ describe('authoritative simulation', () => {
     g.step()
     expect(p.x).toBe(EDGE)
   })
+  it('仅在本人快照确认输入，重复保活沿用首次生效的逻辑步', () => {
+    const g = demo(2)
+    const [p, other] = g.heroes
+    const dir = { x: 1, y: 0, at: 123 }
+    g.input(p, dir)
+    g.step()
+    g.input(p, dir)
+    g.step()
+    const common = g.shared()
+    expect(g.frame(p, common).input).toEqual({ at: 123, tick: 0 })
+    expect(g.frame(other, common).input).toBeUndefined()
+    expect(common.players[0]).not.toHaveProperty('input')
+    g.input(p, { x: 0, y: 0, at: 250 })
+    g.step()
+    expect(g.frame(p).input).toEqual({ at: 250, tick: 2 })
+    for (const at of [-1, 1.5, Infinity, undefined]) {
+      g.input(p, { ...dir, at })
+      expect(g.frame(p).input).toBeUndefined()
+      expect(p.dir).toEqual({ x: 1, y: 0 })
+    }
+  })
   it('shares kills as separate drops, picks up independently, continues during offers', () => {
     const g = demo(2),
       [a, b] = g.heroes

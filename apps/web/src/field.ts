@@ -1,13 +1,13 @@
 import Phaser from 'phaser'
 import { isReaction, MID, reactions, SIZE, tints } from '../../../packages/game-config'
-import type { Body, Frame, Pt, Unit, Effect } from '../../../packages/protocol'
+import type { Body, Frame, Input, Pt, Unit, Effect } from '../../../packages/protocol'
 import { Movement } from './movement'
 import { sound } from './sound'
 
 type Paint = {
   frame: () => Frame | undefined
   me: () => Body | undefined
-  dir: () => Pt
+  dir: () => Input
   details: () => boolean
   motion: () => boolean
 }
@@ -209,15 +209,16 @@ export function mount(parent: HTMLElement, source: Paint) {
         this.units.set(id, img)
       }
       const local = this.movement.local
-      const target = input && local ? local : 'online' in body ? this.movement.teammate(body) : body
-      const k = input ? 1 : this.movement.blend
+      const ally = !input && 'online' in body ? this.movement.teammate(body, img) : undefined
+      const target = input && local ? local : (ally ?? body)
+      const k = input ? 1 : (ally?.blend ?? this.movement.blend)
       const dx = target.x - img.x,
         dy = target.y - img.y
       // 本机朝向和步态取自输入，避免高刷新率下单帧位移过小或停步校正导致闪动。
-      const facing = input?.x ?? dx
+      const facing = ally?.resting ? 0 : (input?.x ?? dx)
       if (kind !== 0 && local) img.flipX = local.x < img.x
       else if (Math.abs(facing) > (input ? 0.05 : 1)) img.flipX = facing < 0
-      const moving = input ? !!(input.x || input.y) : dx * dx + dy * dy > 2
+      const moving = input ? !!(input.x || input.y) : !ally?.resting && dx * dx + dy * dy > 2
       img.x += dx * k
       img.y += dy * k
       const wobble =

@@ -57,6 +57,7 @@ const down = new Set<string>()
 const input = () => direction(down, joy.value)
 let pointer = -1,
   sent = input(),
+  changedAt = 0,
   sentAt = -Infinity,
   timer: number | undefined,
   dispose: (() => void) | undefined,
@@ -72,7 +73,8 @@ function update(dragging = false) {
     timer = window.setTimeout(update, wait)
     return
   }
-  if (changed || d.x || d.y) move(d.x, d.y, changed)
+  if (changed) changedAt = Math.max(changedAt + 1, Math.round(now))
+  if (changed || d.x || d.y) move({ ...d, at: changedAt }, changed)
   sent = d
   sentAt = now
   if (d.x || d.y) timer = window.setTimeout(update, 50)
@@ -124,7 +126,7 @@ onMounted(async () => {
     dispose = mount(field.value!, {
       frame: () => frame.value,
       me: () => me.value,
-      dir: input,
+      dir: () => ({ ...input(), at: changedAt }),
       details: () => props.detail,
       motion: () => props.motion
     })

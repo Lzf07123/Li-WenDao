@@ -1,5 +1,6 @@
 import type { Achievement, Art, Loadout, Reaction } from '../game-config'
 export type Pt = { x: number; y: number }
+export type Input = Pt & { at?: number }
 export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
 export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
 export type Profile = { bound: boolean; achievements: Achievement[] }
@@ -49,6 +50,7 @@ export type Effect = Pt & {
 }
 export type Frame = {
   time: number
+  input?: { at: number; tick: number }
   players: Body[]
   enemies: Unit[]
   shots: Orb[]
@@ -68,7 +70,7 @@ export interface Requests {
   'room:ready': (ready: boolean, ack: Reply) => void
   'game:start': (ack: Reply) => void
   'game:again': (ack: Reply) => void
-  'player:input': (move: Pt) => void
+  'player:input': (move: Input) => void
   'skill:choose': (args: { art: Art; ticket: number }, ack: Reply) => void
   history: (ack: (rows: Result[]) => void) => void
 }
