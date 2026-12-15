@@ -14,6 +14,8 @@ import { sound } from './sound'
 const credentials = identity(localStorage, sessionStorage)
 const socket: Socket<Notices, Requests> = io({
   auth: (done) => done(credentials.auth()),
+  transports: ['websocket', 'polling'],
+  tryAllTransports: true,
   autoConnect: false
 })
 export const room = ref<Room | null>(null),
@@ -46,7 +48,28 @@ socket.on('connect_error', (e) => {
     socket.connect()
   }
 })
+let pendingMove: Input | undefined
+let heldMove: Input | undefined
+function flushMove(dir = pendingMove) {
+  pendingMove = undefined
+  if (dir && frame.value && dir.stream === frame.value.stream && socket.connected)
+    socket.emit('player:input', dir)
+}
+socket.on('connect', () => {
+  const engine = socket.io.engine
+  if (engine.transport.name !== 'polling') return
+  // 长轮询一次只能发一个 POST。空闲时立即续发，心跳应答排队时随它一起发。
+  const keepAlive = () => flushMove(pendingMove ?? heldMove)
+  engine.on('drain', flushMove)
+  engine.on('ping', keepAlive)
+  socket.once('disconnect', () => {
+    engine.off('drain', flushMove)
+    engine.off('ping', keepAlive)
+  })
+})
 socket.on('disconnect', () => {
+  pendingMove = undefined
+  heldMove = undefined
   online.value = false
   busy.value = false
   frame.value = undefined
@@ -79,7 +102,11 @@ socket.on('profile', (next) => {
   }
 })
 socket.on('room:state', (r) => {
-  if (r?.phase !== 'play') frame.value = undefined
+  if (r?.phase !== 'play') {
+    frame.value = undefined
+    pendingMove = undefined
+    heldMove = undefined
+  }
   if (r?.phase !== 'end') {
     result.value = undefined
     unlocked.value = []
@@ -161,6 +188,15 @@ export function loadHistory() {
 }
 export function move(dir: Input, reliable: boolean) {
   if (!online.value || !socket.connected) return
+  const transport = socket.io.engine.transport
+  if (transport.name === 'polling') {
+    heldMove = dir.x || dir.y ? dir : undefined
+    if (!reliable && !transport.writable) {
+      pendingMove = dir
+      return
+    }
+  }
+  pendingMove = undefined
   // 起步、键盘转向、急转和松手用普通通道。连续微调和保活只需最新状态。
   const channel = reliable ? socket : socket.volatile
   channel.emit('player:input', dir)

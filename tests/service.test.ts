@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { io, type Socket } from 'socket.io-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { service } from '../apps/server/src/service'
+import { RATE } from '../packages/game-config'
 import type { Notices, Profile, Result } from '../packages/protocol'
 function once<E extends keyof Notices>(s: Socket, event: E) {
   return new Promise<Parameters<Notices[E]>>((resolve) => {
@@ -127,6 +128,55 @@ it('移动确认只发给本人，兼容旧输入，超时后停止并清空确�
   expect(peer.players[0]).not.toHaveProperty('input')
   await vi.waitFor(() => expect(p.dir).toEqual({ x: 0, y: 0 }))
   expect((await once(a.s, 'game:snapshot'))[0].input).toBeUndefined()
+})
+
+it('长轮询等待期间只保留最新快照，与排队的开局回调一同送达', async () => {
+  // 手动发起 Engine.IO 4 轮询，在两次 GET 之间确定性地推进多个快照。
+  const endpoint = url + '/socket.io/?EIO=4&transport=polling'
+  const open = await (await fetch(endpoint)).text()
+  const poll = endpoint + '&sid=' + JSON.parse(open.slice(1)).sid
+  const post = (body: string) => fetch(poll, { method: 'POST', body })
+  const read = async () => (await (await fetch(poll)).text()).split('\x1e')
+  await post('40' + JSON.stringify({ key: randomBytes(24).toString('hex') }))
+  await read()
+  await post('420["room:create",{"name":"云","solo":true}]')
+  await vi.waitFor(() => expect(api.rooms.size).toBe(1))
+  const game = [...api.rooms.values()][0].game!
+  for (let i = 0; i < 6; i++) api.tick()
+  const latest = game.ticks - (game.ticks % 2)
+  const packets = await read()
+  expect(packets).toContain('430[]')
+  const frames = packets.filter((packet) => packet.startsWith('42["game:snapshot"'))
+  expect(frames).toHaveLength(1)
+  const frame = JSON.parse(frames[0].slice(2))[1]
+  expect(Math.round(frame.time * RATE)).toBeGreaterThanOrEqual(latest)
+  expect(frame.stream).toBe(game.heroes[0].stream)
+  await post('41')
+})
+
+it('协商压缩和不支持压缩的 WebSocket 客户端都能读取大快照', async () => {
+  const a = await guest()
+  const b = io(url, {
+    auth: { key: randomBytes(24).toString('hex') },
+    transports: ['websocket'],
+    perMessageDeflate: false,
+    forceNew: true
+  })
+  clients.push(b)
+  await once(b, 'welcome')
+  await a.send('room:create', { name: '云' })
+  const room = [...api.rooms.values()][0]
+  await b.emitWithAck('room:join', { name: '月', code: room.code })
+  await b.emitWithAck('room:ready', true)
+  await a.send('game:start')
+  const game = room.game!
+  while (game.enemies.length < 150) game.spawn(0, 1)
+  const [[left], [right]] = await Promise.all([once(a.s, 'game:snapshot'), once(b, 'game:snapshot')])
+  for (const frame of [left, right]) {
+    expect(frame.enemies.length).toBeGreaterThan(100)
+    expect(frame.players).toHaveLength(2)
+  }
+  expect(left.stream).not.toBe(right.stream)
 })
 
 it('过期、重连和再战都换流，旧包不能重新启动角色', async () => {
