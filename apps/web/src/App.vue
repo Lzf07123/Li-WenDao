@@ -34,11 +34,18 @@ import {
   evolutions,
   keys,
   label,
+  markSeconds,
+  MIRE_SECONDS,
+  MIRE_SPEED,
   passive,
+  REACTION_CAP,
+  REACTION_COOLDOWN,
+  recipes,
   relics,
   RULESET_VERSION,
   sects,
   tints,
+  traits,
   type Art,
   type Evo
 } from '../../../packages/game-config'
@@ -63,6 +70,7 @@ import {
 import Arena from './Arena.vue'
 import Loadout from './Loadout.vue'
 import Archive from './Archive.vue'
+import ReactionSummary from './ReactionSummary.vue'
 import Account from './Account.vue'
 import { audio, sound } from './sound'
 
@@ -79,6 +87,9 @@ const lobby = computed(() => room.value?.phase === 'lobby')
 const fs = ref(false),
   selected = ref<Art>('sword')
 const evolution = computed(() => evolutions[selected.value as Evo])
+const combos = computed(() =>
+  recipes.filter((r) => r.source === selected.value || r.finishers.includes(selected.value))
+)
 const allReady = computed(() => room.value?.members.every((m) => m.ready && m.online))
 const seats = computed(() => [0, 1, 2, 3].map((i) => room.value?.members.find((m) => m.slot === i)))
 const personalHistory = computed(() =>
@@ -356,6 +367,7 @@ onMounted(() => {
           ><span>治疗 {{ p.healing }}</span
           ><span>救援 {{ p.saves }}</span>
         </div>
+        <ReactionSummary :player="p" :team="result.team" />
         <small>{{
           keys
             .filter((k) => p.skills[k])
@@ -371,7 +383,14 @@ onMounted(() => {
     </section>
 
     <div v-if="page" class="overlay" @click.self="page = ''">
-      <section role="dialog" aria-modal="true" :aria-label="pages[page]" class="panel" :class="page">
+      <section
+        :key="page"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="pages[page]"
+        class="panel"
+        :class="page"
+      >
         <button class="close" aria-label="关闭" @click="page = ''"><X /></button>
         <h2>{{ pages[page] }}</h2>
         <Loadout v-if="page === 'loadout'" @close="page = ''" />
@@ -407,9 +426,14 @@ onMounted(() => {
           <p>
             同一局域网内创建房间，分享六位房间码。灵气与功法各自独立。回春诀能为活着的道友疗伤，靠近倒地道友三秒可救援。
           </p>
-          <h3>四 · 渡劫</h3>
+          <h3>四 · 五行相生</h3>
+          <p>
+            玄冰诀命中后，以雷传导、以剑碎冰，或接太极阵困敌。回春诀的飞花遇离火符可引发燎原，剑招命中燃烧的妖兽可熔金。冰火并存时，剑招优先碎冰。
+            突破时，能与自己或队友搭配的功法会显示联动名称。
+          </p>
+          <h3>五 · 渡劫</h3>
           <p>第四分钟青鳞蛟王现身，在五分钟时限内斩灭妖王。全队倒下或超时则挑战失败。</p>
-          <h3>五 · 修行录</h3>
+          <h3>六 · 修行录</h3>
           <p>完成对局可达成成就，解锁藏经阁、妖兽图鉴与法宝。法宝限一件，只影响首次突破的候选功法。</p>
           <button class="text" @click="page = 'manual'">查阅功法图鉴 <ChevronRight :size="16" /></button>
         </template>
@@ -429,8 +453,26 @@ onMounted(() => {
             </button>
           </div>
           <div class="record">
-            <strong>{{ arts[selected][0] }}</strong>
+            <div class="row">
+              <strong>{{ arts[selected][0] }}</strong>
+              <small>五行属{{ traits[selected].element }} · {{ traits[selected].tag }}</small>
+            </div>
             <p>{{ arts[selected][1] }}</p>
+            <div v-for="r in combos" :key="r.name" class="recipe">
+              <strong :style="{ color: r.color }">{{ r.name }}</strong>
+              {{ label(r.source) }} → {{ r.finishers.map((k) => label(k)).join('或') }}
+              <div>
+                <small>
+                  {{ markSeconds[r.source] }} 秒内接招，追加 {{ r.scale * 100 }}% 伤害。
+                  <template v-if="r.spread">
+                    波及 {{ r.radius }} 步内最近的 {{ r.spread }} 只，伤害减半。
+                  </template>
+                  <template v-if="r.kind === 'mire'">
+                    移速降至 {{ MIRE_SPEED * 100 }}%，持续 {{ MIRE_SECONDS }} 秒。
+                  </template>
+                </small>
+              </div>
+            </div>
             <small v-if="evolution"
               >进化为「{{ evolution[0] }}」· 本功法五重 + {{ arts[evolution[1]][0] }}三重<br />{{
                 evolution[2]
@@ -438,6 +480,9 @@ onMounted(() => {
             >
             <small v-else>最高五重</small>
           </div>
+          <p v-if="combos.length" class="hint">
+            可与队友接招 · 同一目标每 {{ REACTION_COOLDOWN }} 秒至多一次，最高 {{ REACTION_CAP }} 点
+          </p>
         </template>
         <template v-if="page === 'settings'">
           <label class="row"
@@ -466,6 +511,7 @@ onMounted(() => {
             <div v-if="r.player">
               {{ sects[r.player.sect].name }}{{ r.player.relic ? ' · ' + relics[r.player.relic].name : '' }} ·
               击杀 {{ r.player.kills }} · 治疗 {{ r.player.healing }}{{ r.player.left ? ' · 已离队' : '' }}
+              <ReactionSummary :player="r.player" :team="r.team" />
             </div>
           </div>
         </template>

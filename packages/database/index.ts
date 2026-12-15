@@ -4,13 +4,14 @@ import { defaultLoadout, earnedAchievements, type PersonalBest } from '../game-c
 import type { Profile, Result, Stats } from '../protocol'
 
 function readStats(row: unknown): Stats {
-  // Keep v0.5 records readable without rewriting the historical JSON.
+  // 旧战绩读取时补齐新字段，保留原始 JSON。
   const p = row as Stats
   return {
     ...p,
     sect: p.sect ?? defaultLoadout.sect,
     relic: p.relic ?? null,
     healing: p.healing ?? 0,
+    reactions: p.reactions ?? [],
     skills: { ...p.skills, bloom: p.skills.bloom ?? 0 }
   }
 }

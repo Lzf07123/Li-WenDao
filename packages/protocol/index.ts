@@ -1,21 +1,23 @@
-import type { Achievement, Art, Loadout } from '../game-config'
+import type { Achievement, Art, Loadout, Reaction } from '../game-config'
 export type Pt = { x: number; y: number }
 export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
 export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
 export type Profile = { bound: boolean; achievements: Achievement[] }
 export type Levels = Record<Art, number>
+export type ReactionStat = { kind: Reaction; assist: string | null; count: number; damage: number }
 export type Stats = Pick<Member, 'id' | 'name' | 'slot' | 'sect' | 'relic'> & {
   damage: number
   kills: number
   taken: number
   saves: number
   healing: number
+  reactions: ReactionStat[]
   left?: boolean
   lv: number
   skills: Levels
 }
 export type Result = { id: string; won: boolean; reason: string; seconds: number; team: Stats[]; at: string }
-export type Body = Stats &
+export type Body = Omit<Stats, 'reactions'> &
   Pt & {
     hp: number
     max: number
@@ -26,11 +28,20 @@ export type Body = Stats &
     rescue: number
     safe: boolean
   }
-export type Unit = Pt & { id: number; kind: number; hp: number; max: number; ice: boolean; fire: boolean }
+export type Unit = Pt & {
+  id: number
+  kind: number
+  hp: number
+  max: number
+  ice: boolean
+  fire: boolean
+  seeded?: boolean
+  mired?: boolean
+}
 export type Orb = Pt & { id: number }
 export type Zone = Pt & { r: number; until: number; kind: 'bolt' | 'dash'; from?: Pt }
 export type Effect = Pt & {
-  kind: Art | 'kill' | 'hurt' | 'heal' | 'strike'
+  kind: Art | Reaction | 'kill' | 'hurt' | 'heal' | 'strike'
   r?: number
   from?: Pt
   value?: number

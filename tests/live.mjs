@@ -63,6 +63,8 @@ try {
     })
   }
   const results = Promise.all(clients.map((s) => once(s, 'game:result')))
+  const refreshed = new Set()
+  for (const s of clients) s.on('profile', () => refreshed.add(s))
   await send(host, 'game:start')
   const all = await results
   const r = all[0][0]
@@ -72,11 +74,25 @@ try {
     sects
   )
   assert.ok(r.team.every((p) => Number.isInteger(p.healing) && p.healing >= 0))
+  for (const p of r.team) {
+    assert.ok(p.reactions.reduce((sum, link) => sum + link.damage, 0) <= p.damage)
+    for (const link of p.reactions) {
+      assert.ok(link.count > 0 && link.damage > 0)
+      assert.ok(link.assist === null || r.team.some((h) => h.id === link.assist && h.id !== p.id))
+    }
+  }
+  console.log(
+    'Reactions per player',
+    r.team.map((p) => p.reactions.reduce((n, link) => n + link.count, 0))
+  )
   for (const [a] of all) assert.deepEqual(a, r)
   console.log('Settlement', r.won, r.seconds, r.reason)
-  const history = await host.timeout(5000).emitWithAck('history')
-  assert.equal(history[0].id, r.id)
-  assert.deepEqual(history[0].team, r.team)
+  for (const s of clients) {
+    const history = await s.timeout(5000).emitWithAck('history')
+    assert.equal(history[0].id, r.id)
+    assert.deepEqual(history[0].team, r.team)
+  }
+  assert.equal(refreshed.size, clients.length, 'All teammates should receive their updated profile')
   await send(host, 'game:again')
   for (const s of clients.slice(1)) await send(s, 'room:ready', true)
   await send(host, 'game:start')

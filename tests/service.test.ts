@@ -104,6 +104,36 @@ it('resumes the same character and expires a missing guest', async () => {
   await vi.waitFor(() => expect(api.rooms.size).toBe(0), { timeout: 1500 })
 })
 
+it('sends public reaction effects and settles the same contributions for both players', async () => {
+  const [a, b] = await Promise.all([guest(), guest()])
+  await a.send('room:create', { name: '甲' })
+  const room = [...api.rooms.values()][0]
+  await b.send('room:join', { name: '乙', code: room.code })
+  await b.send('room:ready', true)
+  await a.send('game:start')
+  const g = room.game!
+  const [source, trigger] = g.heroes
+  source.skills.sword = 0
+  source.skills.ice = 1
+  trigger.cool.sword = 0
+  g.enemies = []
+  Object.assign(g.spawn(0, 3), { x: source.x, y: source.y })
+  const snapshot = once(b.s, 'game:snapshot')
+  api.tick()
+  if (g.ticks % 2) api.tick()
+  const [frame] = await snapshot
+  expect(frame.fx).toContainEqual(expect.objectContaining({ kind: 'shatter' }))
+  expect(frame.players[1]).not.toHaveProperty('reactions')
+  const results = Promise.all([once(a.s, 'game:result'), once(b.s, 'game:result')])
+  source.hp = trigger.hp = 0
+  api.tick()
+  const [[left], [right]] = await results
+  expect(left).toEqual(right)
+  expect(left.team[1].reactions[0]).toMatchObject({ kind: 'shatter', assist: a.id, count: 1 })
+  expect(await a.send('history')).toEqual([left])
+  expect(await b.send('history')).toEqual([right])
+})
+
 it('validates choices on every entry path and locks each loadout at start through reconnect and rematch', async () => {
   const a = await guest(),
     b = await guest()

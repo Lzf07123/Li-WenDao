@@ -1,5 +1,5 @@
 import Phaser from 'phaser'
-import { MID, SIZE, tints } from '../../../packages/game-config'
+import { isReaction, MID, reactions, SIZE, tints } from '../../../packages/game-config'
 import type { Body, Frame, Pt, Unit, Effect } from '../../../packages/protocol'
 import { Movement } from './movement'
 import { sound } from './sound'
@@ -96,7 +96,26 @@ function effects(c: CanvasRenderingContext2D, f: Animated, t: number, details: b
   const k = cap((t - f.born) / 450, 0, 1)
   c.save()
   c.globalAlpha = 1 - k
-  if (f.kind === 'sword' && f.from) {
+  const reaction = isReaction(f.kind) ? reactions[f.kind] : undefined
+  if (reaction) {
+    const { color } = reaction
+    if (f.kind === 'conduct' && f.from) {
+      const middle = { x: (f.from.x + f.x) / 2 + 8, y: (f.from.y + f.y) / 2 - 12 }
+      line(c, f.from, middle, color, 4)
+      line(c, middle, f, color, 4)
+    }
+    if (f.kind === 'shatter') {
+      for (let i = 0; i < 8; i++) {
+        const a = (TAU * i) / 8 + 0.3
+        const shard = (r: number) => ({ x: f.x + r * Math.cos(a), y: f.y + r * Math.sin(a) })
+        line(c, shard(k * 45), shard(k * 45 + (i % 2 ? 10 : 18)), color, 3)
+      }
+    } else {
+      const r = !f.from && (f.kind === 'wildfire' || f.kind === 'melt') ? reaction.radius : 32
+      c.lineWidth = 3
+      point(c, f, 8 + (r - 8) * Math.sqrt(k), color, true)
+    }
+  } else if (f.kind === 'sword' && f.from) {
     const p = { x: lerp(f.from.x, f.x, Math.min(k * 3.2, 1)), y: lerp(f.from.y, f.y, Math.min(k * 3.2, 1)) }
     line(c, f.from, p, '#56ffe347', 7)
     line(c, f.from, p, '#adfff7', 1.4)
@@ -146,11 +165,14 @@ function effects(c: CanvasRenderingContext2D, f: Animated, t: number, details: b
     c.textAlign = 'center'
     c.lineWidth = 3
     c.strokeStyle = '#10121f'
-    c.fillStyle =
+    const color =
       f.kind === 'heal' ? '#8effc2' : f.kind === 'hurt' ? '#ff8261' : f.crit ? '#ffdf7b' : '#fff9dd'
-    const text = (f.kind === 'heal' ? '+' : f.kind === 'hurt' ? '−' : '') + f.value + (f.crit ? '!' : '')
-    c.strokeText(text, f.x, f.y - 27 - k * 51)
-    c.fillText(text, f.x, f.y - 27 - k * 51)
+    c.fillStyle = reaction?.color ?? color
+    const prefix = f.kind === 'heal' ? '+' : f.kind === 'hurt' ? '−' : ''
+    const text = reaction && !f.from ? reaction.name + ' ' + f.value : prefix + f.value + (f.crit ? '!' : '')
+    const y = f.y - (reaction ? 51 : 27) - k * 51
+    c.strokeText(text, f.x, y)
+    c.fillText(text, f.x, y)
   }
   c.restore()
 }
@@ -282,6 +304,16 @@ export function mount(parent: HTMLElement, source: Paint) {
           c.fillRect(img.x - 16, y, (32 * e.hp) / e.max, 3)
         }
         if (e.fire || e.ice) point(c, img, 5, e.ice ? '#93efff' : '#ff7042')
+        if (e.seeded) point(c, { x: img.x + 10, y: img.y }, 4, '#ffbcd7')
+        if (e.mired) {
+          c.beginPath()
+          c.ellipse(img.x, img.y + 12, 23, 8, 0, 0, TAU)
+          c.fillStyle = '#896533aa'
+          c.fill()
+          c.strokeStyle = reactions.mire.color
+          c.lineWidth = 2
+          c.stroke()
+        }
       }
       for (const p of f.players) {
         const img = this.units.get(p.id)
@@ -381,5 +413,17 @@ export function mount(parent: HTMLElement, source: Paint) {
     input: { keyboard: false, mouse: false, touch: false },
     fps: { target: 60 }
   })
-  return () => app.destroy(true)
+  // 旋转屏幕时 Phaser 可能先用旧尺寸刷新，再更新容器缓存，导致画布落后一次旋转。
+  const resize = new ResizeObserver(() => {
+    const { clientWidth, clientHeight } = parent
+    if (!app.canvas || !clientWidth || !clientHeight) return
+    if (app.canvas.width === clientWidth && app.canvas.height === clientHeight) return
+    app.scale.getParentBounds()
+    app.scale.refresh()
+  })
+  resize.observe(parent)
+  return () => {
+    resize.disconnect()
+    app.destroy(true)
+  }
 }

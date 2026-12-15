@@ -728,9 +728,35 @@ input {
 .library b {
   font: 21px var(--serif);
 }
+.manual {
+  max-height: 94dvh;
+}
+.manual h3 {
+  margin-top: 12px;
+}
+@media (min-width: 550px) {
+  .manual .library:first-of-type {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+.manual .hint,
+.manual .row small {
+  margin: 0;
+}
 .manual .record {
-  margin-top: 22px;
+  margin-top: 14px;
   min-height: 138px;
+}
+.recipe {
+  border-top: 1px solid #a18d5a70;
+  padding: 5px 0;
+}
+.recipe,
+.recipe small {
+  line-height: 1.55;
+}
+.recipe strong {
+  margin-right: 6px;
 }
 .toast {
   position: absolute;

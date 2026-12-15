@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { demo, members, random } from './fixture'
+import { demo, members, mixedParty, playToEnd, random } from './fixture'
 import {
   DURATION,
   EDGE,
@@ -7,28 +7,20 @@ import {
   evolutions,
   keys,
   active,
+  markSeconds,
+  MID,
+  MIRE_SECONDS,
+  MIRE_SPEED,
+  mobs,
   RATE,
+  REACTION_CAP,
+  reactionKeys,
   sects,
   relics,
   type Sect,
   type Relic
 } from '../packages/game-config'
 import { Battle, offer } from '../packages/game-core'
-
-function playToEnd(g: Battle) {
-  for (let i = 0; i < DURATION * RATE && !g.result; i++) {
-    const boss = g.enemies.find((e) => e.kind === 4)
-    const downed = g.heroes.find((p) => !p.hp)
-    for (const p of g.heroes) {
-      if (!p.hp) continue
-      if (p.options.length) g.select(p, p.options[0], p.ticket)
-      const a = g.time * 0.49 + (p.slot * Math.PI) / 2
-      const target = downed ?? (boss && Math.hypot(p.x - boss.x, p.y - boss.y) > 170 ? boss : null)
-      g.input(p, target ? { x: target.x - p.x, y: target.y - p.y } : { x: Math.cos(a), y: Math.sin(a) })
-    }
-    g.step()
-  }
-}
 
 describe('authoritative simulation', () => {
   it('normalizes diagonal movement, rejects invalid numbers and enforces map edges', () => {
@@ -152,18 +144,18 @@ describe('authoritative simulation', () => {
     expect(g.time).toBeGreaterThan(240)
   })
   it('keeps each loadout and the four-active limit through a full mixed party run', () => {
-    const team = members(4)
-    team[1].sect = 'longhu'
-    team[1].relic = 'jade'
-    team[2].sect = 'baihua'
-    team[3].relic = 'compass'
+    const team = mixedParty()
     const g = new Battle('mixed', team, random())
     playToEnd(g)
     expect(g.result?.won).toBe(true)
+    const links = g.result!.team.flatMap((p) => p.reactions)
+    expect(new Set(links.map((r) => r.kind))).toEqual(new Set(reactionKeys))
+    expect(links.some((r) => r.assist !== null)).toBe(true)
     for (const [i, p] of g.result!.team.entries()) {
       expect(p.sect).toBe(team[i].sect)
       expect(p.relic).toBe(team[i].relic)
       expect(active.filter((k) => p.skills[k]).length).toBeLessThanOrEqual(4)
+      expect(p.reactions.reduce((sum, r) => sum + r.damage, 0)).toBeLessThanOrEqual(p.damage)
       if (p.relic) expect(p.skills[relics[p.relic].art]).toBeGreaterThan(0)
     }
   })
@@ -222,5 +214,196 @@ describe('authoritative simulation', () => {
     expect(caster.healing).toBe(7)
     expect(friend.hp).toBe(96)
     expect(caster.saves).toBe(0)
+  })
+})
+
+describe('五行联动', () => {
+  // 固定同一站位和非暴击伤害，独立控制每个角色的出招顺序。
+  function setup(n = 2) {
+    const g = new Battle('reactions', members(n), () => 0.5)
+    for (const p of g.heroes) {
+      p.x = p.y = MID
+      p.skills.sword = 0
+    }
+    g.enemies = []
+    const enemy = (distance: number, hp = 2000) =>
+      Object.assign(g.spawn(0, 3), { x: MID + distance, y: MID, hp, max: hp })
+    return { g, enemy }
+  }
+
+  it.each([
+    ['ice', 'sword', 'shatter', 19, 19],
+    ['ice', 'guard', 'shatter', 9, 9],
+    ['ice', 'thunder', 'conduct', 41, 21],
+    ['bloom', 'fire', 'wildfire', 26, 13],
+    ['ice', 'yin', 'mire', 14, 7],
+    ['fire', 'sword', 'melt', 19, 14],
+    ['fire', 'guard', 'melt', 9, 7]
+  ] as const)('%s 接 %s 时由后手记伤害，先手记协助', (source, art, kind, base, bonus) => {
+    const { g, enemy } = setup()
+    const [a, b] = g.heroes
+    const e = enemy(75)
+    a.skills[source] = b.skills[art] = 1
+    g.step()
+    expect(a.damage).toBe({ ice: 28, bloom: 22, fire: 26 }[source])
+    expect(b.damage).toBe(base + bonus)
+    expect(e.max - e.hp).toBe(a.damage + b.damage)
+    expect(b.reactions).toEqual([{ kind, assist: a.id, count: 1, damage: bonus }])
+    const frame = g.frame(b)
+    expect(frame.fx).toContainEqual(expect.objectContaining({ kind, value: bonus }))
+    expect(frame.enemies[0]).not.toHaveProperty('marks')
+    expect(frame.players[1]).not.toHaveProperty('reactions')
+    a.hp = b.hp = 0
+    g.step()
+    expect(g.result!.team[1].reactions).toEqual(b.reactions)
+  })
+
+  it('冰火同时存在优先碎冰，冰消后剑招仍可熔金，灼烧只结算四跳', () => {
+    const { g, enemy } = setup(3)
+    const [a, b, c] = g.heroes
+    const target = enemy(100)
+    a.skills.fire = b.skills.ice = c.skills.sword = 1
+    g.step()
+    expect(c.reactions).toEqual([{ kind: 'shatter', assist: b.id, count: 1, damage: 19 }])
+    a.cool.fire = b.cool.ice = c.cool.sword = 10
+    while (g.ticks < markSeconds.ice * RATE) g.step()
+    c.cool.sword = 0
+    g.step()
+    expect(c.reactions[1]).toEqual({ kind: 'melt', assist: a.id, count: 1, damage: 14 })
+    while (g.ticks < 3 * RATE) g.step()
+    expect(target.fire).toBe(false)
+    expect(a.damage).toBe(26 + 4 * 7)
+  })
+
+  it('泥沼与玄冰只采用更强的减速，先恢复冰速再恢复原速', () => {
+    const { g, enemy } = setup(1)
+    const [p] = g.heroes
+    const target = enemy(120)
+    const speed = mobs[target.kind].speed
+    p.skills.ice = p.skills.yin = 1
+    const stepSpeed = () => {
+      const x = target.x
+      g.step()
+      return (x - target.x) * RATE
+    }
+    expect(stepSpeed()).toBeCloseTo(speed * MIRE_SPEED)
+    expect(g.shared().enemies[0].mired).toBe(true)
+    p.cool.ice = p.cool.yin = 10
+    while (g.ticks < MIRE_SECONDS * RATE) g.step()
+    expect(stepSpeed()).toBeCloseTo(speed * 0.38)
+    expect(g.shared().enemies[0].mired).toBeFalsy()
+    while (g.ticks < markSeconds.ice * RATE) g.step()
+    expect(stepSpeed()).toBeCloseTo(speed)
+  })
+
+  it('六剑齐发和队友落雷共用目标冷却，满一秒才能再次触发', () => {
+    const { g, enemy } = setup(3)
+    const [a, b, c] = g.heroes
+    enemy(75)
+    a.skills.ice = c.skills.thunder = 1
+    b.skills.sword = 6
+    b.skills.power = 5
+    g.step()
+    expect(b.reactions).toEqual([{ kind: 'shatter', assist: a.id, count: 1, damage: REACTION_CAP }])
+    expect(c.reactions).toEqual([])
+    b.skills.sword = 0
+    while (g.ticks < RATE - 1) g.step()
+    c.cool.thunder = 0
+    g.step()
+    expect(c.reactions).toEqual([])
+    c.cool.thunder = 0
+    g.step()
+    expect(c.reactions).toEqual([{ kind: 'conduct', assist: a.id, count: 1, damage: 21 }])
+  })
+
+  it('传导只波及最近一只，实际击杀不溢伤、不重复掉落或继续传导', () => {
+    const { g, enemy } = setup()
+    const [a, b] = g.heroes
+    const first = enemy(75)
+    const second = enemy(115, 33)
+    const third = enemy(155)
+    a.skills.ice = b.skills.thunder = 1
+    g.step()
+    expect(first.hp).toBe(first.max - 28 - 41 - 21)
+    expect(second.hp).toBe(0)
+    expect(third.hp).toBe(third.max - 28)
+    expect(b.reactions).toEqual([{ kind: 'conduct', assist: a.id, count: 1, damage: 21 + 5 }])
+    expect(b.damage).toBe(41 + 21 + 5)
+    expect(b.kills).toBe(1)
+    for (const p of g.heroes) expect(p.loot.map((o) => o.xp)).toEqual([5])
+  })
+
+  it('单人飞花接火符只波及近处三只，不给自己记协助', () => {
+    const { g, enemy } = setup(1)
+    const [p] = g.heroes
+    for (const d of [75, 110, 145, 160, 164, 185]) enemy(d)
+    p.skills.bloom = 1
+    g.step()
+    expect(g.shared().enemies[0].seeded).toBe(true)
+    p.skills.fire = 1
+    g.step()
+    const fires = g.fx.filter((f) => f.kind === 'wildfire')
+    expect(fires.map((f) => f.value)).toEqual([13, 7, 7, 7])
+    expect(p.reactions).toEqual([{ kind: 'wildfire', assist: null, count: 1, damage: 34 }])
+  })
+
+  it.each(['ice', 'bloom', 'fire'] as const)('%s 印记到期的当步不能触发', (source) => {
+    const { g, enemy } = setup(1)
+    const [p] = g.heroes
+    enemy(100)
+    p.skills[source] = 1
+    g.step()
+    p.cool[source] = 10
+    while (g.ticks < markSeconds[source] * RATE) g.step()
+    p.skills[source === 'bloom' ? 'fire' : 'sword'] = 1
+    g.step()
+    expect(p.reactions).toEqual([])
+    const unit = g.shared().enemies[0]
+    expect(source === 'bloom' ? unit.seeded : unit[source]).toBeFalsy()
+  })
+
+  it('先火后花的灼烧不触发燎原，离队者的飞花也不能被接招', () => {
+    const { g, enemy } = setup()
+    const [a, b] = g.heroes
+    enemy(100)
+    a.skills.fire = b.skills.bloom = 1
+    g.step()
+    const direct = a.damage
+    for (let i = 0; i < RATE; i++) g.step()
+    expect(a.damage).toBeGreaterThan(direct)
+    b.departed = true
+    b.online = false
+    a.cool.fire = 0
+    g.step()
+    expect(a.reactions).toEqual([])
+  })
+
+  it('同类印记取最后一次命中，重复触发合并计数，更换协助者后分开结算', () => {
+    const { g, enemy } = setup(3)
+    const [a, b, c] = g.heroes
+    enemy(75)
+    a.skills.ice = b.skills.ice = c.skills.sword = 1
+    for (let i = 0; i < 3; i++) {
+      a.cool.ice = c.cool.sword = 0
+      b.cool.ice = i === 2 ? 10 : 0
+      g.step()
+      c.cool.sword = 10
+      while (g.ticks < (i + 1) * RATE) g.step()
+    }
+    expect(c.reactions).toEqual([
+      { kind: 'shatter', assist: b.id, count: 2, damage: 38 },
+      { kind: 'shatter', assist: a.id, count: 1, damage: 19 }
+    ])
+  })
+
+  it('传导的波及目标进入同一冷却，不能再接第二道雷', () => {
+    const { g, enemy } = setup()
+    const [a, b] = g.heroes
+    enemy(75)
+    const second = enemy(115)
+    a.skills.ice = b.skills.thunder = 1
+    g.step()
+    expect(second.max - second.hp).toBe(28 + 11 + 41)
+    expect(b.reactions).toEqual([{ kind: 'conduct', assist: a.id, count: 1, damage: 32 }])
   })
 })
