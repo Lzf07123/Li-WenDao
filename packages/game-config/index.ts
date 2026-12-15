@@ -1,4 +1,4 @@
-export const RULESET_VERSION = '0.6.0-dev'
+export const RULESET_VERSION = '0.7.0-dev'
 export const SIZE = 1920,
   EDGE = 128,
   MID = SIZE / 2
@@ -27,6 +27,99 @@ export type Art = keyof typeof arts
 export const keys = Object.keys(arts) as Art[]
 export const active: Art[] = ['sword', 'thunder', 'fire', 'ice', 'guard', 'yin', 'bloom']
 export const passive = keys.filter((k) => !active.includes(k))
+export const traits = {
+  sword: { element: '金', tag: '剑' },
+  thunder: { element: '木', tag: '雷' },
+  fire: { element: '火', tag: '焰' },
+  ice: { element: '水', tag: '冰' },
+  guard: { element: '金', tag: '剑' },
+  yin: { element: '土', tag: '阵' },
+  bloom: { element: '木', tag: '飞花' },
+  power: { element: '火', tag: '增伤' },
+  haste: { element: '木', tag: '施法' },
+  speed: { element: '水', tag: '身法' },
+  life: { element: '土', tag: '气血' },
+  magnet: { element: '水', tag: '拾取' },
+  crit: { element: '金', tag: '暴击' }
+} as const satisfies Record<Art, { element: '金' | '木' | '水' | '火' | '土'; tag: string }>
+
+export const markSeconds = { ice: 1.7, bloom: 2, fire: 2 } as const
+export type Mark = keyof typeof markSeconds
+export const REACTION_COOLDOWN = 1,
+  REACTION_CAP = 48,
+  MIRE_SECONDS = 1.5,
+  MIRE_SPEED = 0.2
+// 多个印记都可接招时，按配置顺序取第一个。例如冰火并存时剑招优先碎冰。
+export const reactions = {
+  conduct: {
+    name: '水雷传导',
+    source: 'ice',
+    trigger: '雷',
+    scale: 0.5,
+    radius: 150,
+    spread: 1,
+    color: '#a5caff'
+  },
+  wildfire: {
+    name: '火木燎原',
+    source: 'bloom',
+    trigger: '焰',
+    scale: 0.5,
+    radius: 90,
+    spread: 3,
+    color: '#ffad66'
+  },
+  shatter: {
+    name: '冰剑碎冰',
+    source: 'ice',
+    trigger: '剑',
+    scale: 1,
+    radius: 0,
+    spread: 0,
+    color: '#8bf5ff'
+  },
+  mire: {
+    name: '水土泥沼',
+    source: 'ice',
+    trigger: '阵',
+    scale: 0.5,
+    radius: 0,
+    spread: 0,
+    color: '#bbdf90'
+  },
+  melt: {
+    name: '金火熔金',
+    source: 'fire',
+    trigger: '剑',
+    scale: 0.75,
+    radius: 60,
+    spread: 2,
+    color: '#ffdb78'
+  }
+} as const satisfies Record<
+  string,
+  {
+    name: string
+    source: Mark
+    trigger: (typeof traits)[Art]['tag']
+    scale: number
+    radius: number
+    spread: number
+    color: string
+  }
+>
+export type Reaction = keyof typeof reactions
+export const reactionKeys = Object.keys(reactions) as Reaction[]
+export const recipes = reactionKeys.map((kind) => ({
+  kind,
+  ...reactions[kind],
+  finishers: active.filter((art) => traits[art].tag === reactions[kind].trigger)
+}))
+
+export function isReaction(kind: string): kind is Reaction {
+  return Object.hasOwn(reactions, kind)
+}
+
 export const sects = {
   shushan: { name: '蜀山剑宗', start: 'sword', style: '飞剑追敌' },
   longhu: { name: '龙虎山', start: 'thunder', style: '群雷破阵' },

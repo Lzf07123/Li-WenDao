@@ -6,15 +6,22 @@ import {
   evolved,
   evolutions,
   keys,
+  markSeconds,
   MID,
+  MIRE_SECONDS,
+  MIRE_SPEED,
   mobs,
   pace,
   RATE,
+  REACTION_CAP,
+  REACTION_COOLDOWN,
+  recipes,
   relics,
   sects,
   SIZE,
   type Art,
-  type Evo
+  type Evo,
+  type Mark
 } from '../game-config'
 import type { Body, Effect, Frame, Levels, Member, Orb, Pt, Result, Stats, Unit, Zone } from '../protocol'
 
@@ -38,6 +45,7 @@ function towards(p: Pt, q: Pt, s: number) {
   p.y += (q.y - p.y) * k
 }
 type Hero = Body & {
+  reactions: Stats['reactions']
   dir: Pt
   inv: number
   loot: (Orb & { xp: number })[]
@@ -49,10 +57,10 @@ type Hero = Body & {
 }
 type Enemy = Unit & {
   cool: number
-  chill: number
-  burn: number
+  marks: Partial<Record<Mark, { owner: Hero; until: number }>>
+  nextReaction: number
+  mireUntil: number
   nextBurn: number
-  owner?: Hero
 }
 type Missile = Orb & { dir: Pt; expire: number }
 const levels = () => Object.fromEntries(keys.map((k) => [k, 0])) as Levels
@@ -83,6 +91,7 @@ export function hero(m: Member, n: number): Hero {
     taken: 0,
     saves: 0,
     healing: 0,
+    reactions: [],
     kills: 0,
     skills: { ...levels(), [sects[m.sect].start]: 1 },
     cool: levels(),
@@ -92,7 +101,7 @@ export function hero(m: Member, n: number): Hero {
     pending: 0
   }
 }
-function stats(p: Hero): Stats {
+function stats(p: Hero) {
   const { id, name, slot, sect, relic, lv, skills, kills, damage, taken, saves, healing } = p
   return { id, name, slot, sect, relic, lv, skills: { ...skills }, kills, damage, taken, saves, healing }
 }
@@ -192,8 +201,9 @@ export class Battle {
       ice: false,
       fire: false,
       cool: 1,
-      chill: 0,
-      burn: 0,
+      marks: {},
+      nextReaction: 0,
+      mireUntil: 0,
       nextBurn: 0
     }
     this.enemies.push(e)
@@ -210,9 +220,54 @@ export class Battle {
     if (e.hp <= 0) return
     const crit = this.random() < 0.04 + 0.08 * p.skills.crit
     const amount = Math.min(e.hp, Math.round(base * (1 + 0.15 * p.skills.power) * (crit ? 2 : 1)))
+    if (kind === 'sword' || kind === 'thunder' || kind === 'bloom')
+      this.fx.push({ kind, ...pos(e), from: pos(p), value: amount, crit })
+    this.damage(p, e, amount)
+    // 灼烧没有直接命中的功法标签。击杀和持续伤害都不再施加或触发印记。
+    if (!kind || !e.hp) return
+    if (kind === 'ice' || kind === 'bloom' || kind === 'fire') {
+      e.marks[kind] = { owner: p, until: this.ticks + Math.round(markSeconds[kind] * RATE) }
+      if (kind === 'fire') e.nextBurn = this.ticks + RATE / 2
+    }
+    if (this.ticks < e.nextReaction) return
+    for (const rule of recipes) {
+      if (!rule.finishers.includes(kind)) continue
+      const mark = e.marks[rule.source]
+      if (!mark || this.ticks >= mark.until || mark.owner.departed) continue
+      this.react(p, e, rule, amount, mark.owner === p ? null : mark.owner.id)
+      break
+    }
+  }
+  private react(p: Hero, e: Enemy, rule: (typeof recipes)[number], amount: number, assist: string | null) {
+    const { kind } = rule
+    if (kind === 'mire') e.mireUntil = this.ticks + MIRE_SECONDS * RATE
+    let record = p.reactions.find((r) => r.kind === kind && r.assist === assist)
+    if (!record) {
+      record = { kind, assist, count: 0, damage: 0 }
+      p.reactions.push(record)
+    }
+    record.count++
+    const bonus = Math.min(REACTION_CAP, Math.round(amount * rule.scale))
+    const targets = [e]
+    if (rule.spread) {
+      const nearby = this.enemies.filter(
+        (q) => q !== e && q.hp && this.ticks >= q.nextReaction && dist(q, e) <= rule.radius
+      )
+      nearby.sort((a, b) => dist(a, e) - dist(b, e))
+      targets.push(...nearby.slice(0, rule.spread))
+    }
+    for (const target of targets) {
+      target.nextReaction = this.ticks + REACTION_COOLDOWN * RATE
+      const value = Math.min(target.hp, target === e ? bonus : Math.round(bonus / 2))
+      record.damage += value
+      this.fx.push({ kind, ...pos(target), value, from: target === e ? undefined : pos(e) })
+      // 直接结算扣血和掉落，联动伤害不再暴击、挂印或触发下一次联动。
+      this.damage(p, target, value)
+    }
+  }
+  private damage(p: Hero, e: Enemy, amount: number) {
     p.damage += amount
     e.hp -= amount
-    if (kind) this.fx.push({ kind, ...pos(e), from: pos(p), value: amount, crit })
     if (e.hp > 0) return
     p.kills++
     this.fx.push({ kind: 'kill', ...pos(e) })
@@ -277,20 +332,12 @@ export class Battle {
         p.cool[k] = 1.65
         const size = lv === 6 ? 210 : 82 + 12 * lv
         this.fx.push({ kind: k, ...pos(first), r: size, from: pos(p) })
-        for (const e of this.enemies)
-          if (dist(e, first) <= size) {
-            this.hit(p, e, 19 + lv * 7)
-            e.burn = this.time + 2.05
-            e.owner = p
-            e.nextBurn = this.time + 0.5
-          }
+        for (const e of this.enemies) if (e.hp && dist(e, first) <= size) this.hit(p, e, 19 + lv * 7, k)
       } else {
         p.cool[k] = k === 'guard' ? 0.36 : k === 'yin' ? 0.7 : 2.3
         this.fx.push({ kind: k, ...pos(p), r })
-        for (const e of targets) {
-          if (k === 'ice') e.chill = this.time + 1.7
-          this.hit(p, e, k === 'guard' ? 6 + lv * 3 : k === 'ice' ? 19 + lv * 9 : 9 + lv * 5)
-        }
+        for (const e of targets)
+          this.hit(p, e, k === 'guard' ? 6 + lv * 3 : k === 'ice' ? 19 + lv * 9 : 9 + lv * 5, k)
       }
     }
   }
@@ -360,12 +407,16 @@ export class Battle {
     const grid = new Map<number, Enemy[]>()
     for (const e of this.enemies) {
       if (!e.hp) continue
-      e.ice = e.chill > this.time
-      e.fire = e.burn > this.time
-      if (e.fire && e.owner && this.time >= e.nextBurn) {
-        e.nextBurn += 0.5
-        const l = e.owner.skills.fire
-        this.hit(e.owner, e, l === 6 ? 30 : 5 + 2 * l)
+      e.ice = (e.marks.ice?.until ?? 0) > this.ticks
+      e.mired = e.mireUntil > this.ticks
+      e.seeded = !!e.marks.bloom && !e.marks.bloom.owner.departed && e.marks.bloom.until > this.ticks
+      const burn = e.marks.fire
+      e.fire = !!burn && burn.until > this.ticks
+      // 两秒整仍结算最后一跳灼烧，但印记在这一刻已不能接招。
+      if (burn && this.ticks <= burn.until && this.ticks >= e.nextBurn) {
+        e.nextBurn += RATE / 2
+        const l = burn.owner.skills.fire
+        this.hit(burn.owner, e, l === 6 ? 30 : 5 + 2 * l)
         if (!e.hp) continue
       }
       const spec = mobs[e.kind]
@@ -374,7 +425,7 @@ export class Battle {
       e.cool -= dt
       const rooting = e.kind === 4 && this.zones.some((z) => z.kind === 'dash')
       if (!rooting && d > (e.kind === 2 ? 230 : spec.r + 6))
-        towards(e, target, dt * spec.speed * (e.ice ? 0.38 : 1))
+        towards(e, target, dt * spec.speed * (e.mired ? MIRE_SPEED : e.ice ? 0.38 : 1))
       if (d < spec.r + 14) this.hurt(target, spec.hit)
       if (e.kind === 2 && e.cool <= 0 && d < 340) {
         e.cool = 3
@@ -436,7 +487,11 @@ export class Battle {
       reason,
       at: new Date().toISOString(),
       seconds: Math.floor(this.time),
-      team: this.heroes.map((p) => (p.departed ? { ...stats(p), left: true } : stats(p)))
+      team: this.heroes.map((p) => ({
+        ...stats(p),
+        reactions: p.reactions.map((r) => ({ ...r })),
+        ...(p.departed && { left: true })
+      }))
     }
   }
   step() {
@@ -478,6 +533,8 @@ export class Battle {
         hp: e.hp,
         max: e.max,
         ice: e.ice,
+        seeded: e.seeded || undefined,
+        mired: e.mired || undefined,
         fire: e.fire
       }))
     }

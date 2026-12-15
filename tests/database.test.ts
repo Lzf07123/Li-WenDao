@@ -38,6 +38,7 @@ it('binds a legacy guest in place and retries without reissuing achievements or 
     sect: 'shushan',
     relic: null,
     healing: 0,
+    reactions: [],
     skills: { sword: 5, bloom: 0 }
   })
   const achievements = ['study', 'hunt', 'victory']
@@ -51,6 +52,27 @@ it('binds a legacy guest in place and retries without reissuing achievements or 
   expect(await db.profile('legacy')).toEqual({ bound: true, achievements })
   expect(await db.history('legacy')).toEqual(before)
   expect(await db.history('different')).toEqual([])
+})
+
+it('preserves reaction damage and teammate credit on replayed saves and both history pages', async () => {
+  const g = demo(2)
+  const [a, b] = g.heroes
+  a.id = 'ice-caster'
+  b.id = 'sword-caster'
+  a.skills.sword = 0
+  a.skills.ice = 1
+  g.enemies = []
+  Object.assign(g.spawn(0, 3), { x: a.x, y: a.y })
+  g.step()
+  a.hp = b.hp = 0
+  g.step()
+  const result = { ...g.result!, id: 'paired' }
+  expect(result.team[1].reactions).toEqual([
+    { kind: 'shatter', assist: a.id, count: 1, damage: expect.any(Number) }
+  ])
+  await db.save(result)
+  await db.save(result)
+  for (const p of [a, b]) expect(await db.history(p.id)).toEqual([result])
 })
 
 it('counts only committed personal results, once per battle, even beyond the 20 most recent', async () => {
