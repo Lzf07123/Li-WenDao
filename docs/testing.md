@@ -1,5 +1,15 @@
 # 验证记录
 
+## V0.7 开发版 · 移动与镜头
+
+基于 `17d83f8`，在 Windows、Node.js 24.24.0 和无头 Chrome 上验证。`npm run check`、`npm test`（82 项）和 `npm run build` 通过。
+
+- [逐帧回归](../tests/movement.test.ts)覆盖 30、60、144 Hz 下的 100 毫秒输入延迟和 0～40 毫秒快照抖动。单独模拟 60 Hz 满速直行一秒后松手，输入晚三个逻辑步生效，松手后最大单帧位移从约 17.3 像素降至 0。另测低速反向、贴墙、单向断流、积压快照和队友停步后的校正。
+- [战斗测试](../tests/game.test.ts)和[服务测试](../tests/service.test.ts)检查输入确认只发给本人、保活不重置生效步数、旧输入兼容、超时和重连清理。
+- `npm run test:browser` 覆盖四人组队、键盘和摇杆移动、横竖屏切换、刷新重连和单人局。另在浏览器中将移动指令延迟 100 毫秒发送，采样键盘反向和触屏轻推反向时的镜头中心。两组均未观察到逆向帧或移动中停帧，松手后镜头位移为 0。`node tests/render.mjs` 在 1366×768 和 390×844 下都测得每秒 59.9 次动画帧回调。
+- `npm run test:balance` 的 48 局结果与下方五行相生记录一致。压测中的方向变化携带输入标记。`npm run test:load` 和 `npm run test:load -- --reactions` 的单步 p95 分别为 0.82、0.83 毫秒，每人 JSON 流量分别约 260、258 KiB/s。
+- `node tests/live.mjs` 四人实时对局在第 261 秒通关，四端结算、历史查询、资料刷新和原队再战通过。本轮联测在本机回环地址运行项目 Fastify 和 Socket.IO 服务，战绩写入隔离内存存储。本机没有 Docker，未覆盖 Nginx、PostgreSQL 持久化和跨设备 Wi-Fi。
+
 ## V0.7 开发版 · 五行相生
 
 本轮在 Windows、Node.js 24.24.0、本机 Chrome 无头模式下验证。`npm run check`、`npm test`（70 项）和 `npm run build` 通过。测试包含五种联动、冰火优先级、印记到期、减速恢复、同目标共享冷却、伤害封顶、波及击杀与掉落、协助归属、双端结算、数据库幂等写入和旧战绩读取。

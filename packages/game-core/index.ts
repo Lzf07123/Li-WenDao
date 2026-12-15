@@ -23,7 +23,20 @@ import {
   type Evo,
   type Mark
 } from '../game-config'
-import type { Body, Effect, Frame, Levels, Member, Orb, Pt, Result, Stats, Unit, Zone } from '../protocol'
+import type {
+  Body,
+  Effect,
+  Frame,
+  Input,
+  Levels,
+  Member,
+  Orb,
+  Pt,
+  Result,
+  Stats,
+  Unit,
+  Zone
+} from '../protocol'
 
 const dt = 1 / RATE
 function range(k: Art, lv: number) {
@@ -47,6 +60,7 @@ function towards(p: Pt, q: Pt, s: number) {
 type Hero = Body & {
   reactions: Stats['reactions']
   dir: Pt
+  input?: Frame['input']
   inv: number
   loot: (Orb & { xp: number })[]
   cool: Levels
@@ -168,10 +182,13 @@ export class Battle {
     this.heroes = members.map((m) => hero(m, members.length))
     for (let i = 0; i < 4 * members.length; i++) this.spawn(i % members.length, 0, 105 + this.random() * 172)
   }
-  input(p: Hero, { x, y }: Pt) {
+  input(p: Hero, { x, y, at }: Input) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return
     const len = Math.max(1, Math.hypot(x, y))
     p.dir = { x: x / len, y: y / len }
+    // 仅回显方向变化的标记和此前已完成的步数。保活不重置起点，客户端时间不参与移动裁定。
+    if (at === undefined || !Number.isSafeInteger(at) || at < 0) p.input = undefined
+    else if (p.input?.at !== at) p.input = { at, tick: this.ticks }
   }
   select(p: Hero, k: Art, ticket: number) {
     return choose(p, k, ticket, this.random)
@@ -542,6 +559,7 @@ export class Battle {
   frame(p: Hero, common = this.shared()): Frame {
     return {
       ...common,
+      input: p.input,
       drops: p.loot.map((o) => ({ id: o.id, ...rounded(o) })),
       options: p.options,
       ticket: p.ticket

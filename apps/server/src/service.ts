@@ -112,6 +112,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     if (hero) {
       hero.online = value
       hero.dir = { x: 0, y: 0 }
+      hero.input = undefined
     }
     ensureHost(s)
     broadcast(s)
@@ -314,7 +315,10 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       const g = s.game
       if (s.phase !== 'play' || !g) continue
       for (const p of g.heroes) {
-        if (Date.now() - (clients.get(p.id)?.lastInput ?? 0) > 400) p.dir = { x: 0, y: 0 }
+        if (Date.now() - (clients.get(p.id)?.lastInput ?? 0) > 400) {
+          p.dir = { x: 0, y: 0 }
+          p.input = undefined
+        }
       }
       g.step()
       if (g.result) {

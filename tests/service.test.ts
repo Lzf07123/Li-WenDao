@@ -94,14 +94,39 @@ it('resumes the same character and expires a missing guest', async () => {
   const a = await guest()
   await a.send('room:create', { name: '山', solo: true })
   const room = [...api.rooms.values()][0]
+  a.s.emit('player:input', { x: 1, y: 0, at: 100 })
+  await vi.waitFor(() => expect(room.game!.heroes[0].input?.at).toBe(100))
   a.s.disconnect()
   await vi.waitFor(() => expect(room.members[0].online).toBe(false))
   const back = await guest(a.key)
   expect(back.id).toBe(a.id)
   const [frame] = await once(back.s, 'game:snapshot')
   expect(frame.players[0].online).toBe(true)
+  expect(frame.input).toBeUndefined()
   back.s.disconnect()
   await vi.waitFor(() => expect(api.rooms.size).toBe(0), { timeout: 1500 })
+})
+
+it('移动确认只发给本人，兼容旧输入，超时后停止并清空确认', async () => {
+  const [a, b] = await Promise.all([guest(), guest()])
+  await a.send('room:create', { name: '甲' })
+  const room = [...api.rooms.values()][0]
+  await b.send('room:join', { name: '乙', code: room.code })
+  await b.send('room:ready', true)
+  await a.send('game:start')
+  const [p, other] = room.game!.heroes
+  a.s.emit('player:input', { x: 2, y: 0, at: 120 })
+  b.s.emit('player:input', { x: 0, y: 1 })
+  await vi.waitFor(() => {
+    expect(p.dir).toEqual({ x: 1, y: 0 })
+    expect(other.dir).toEqual({ x: 0, y: 1 })
+  })
+  const [[own], [peer]] = await Promise.all([once(a.s, 'game:snapshot'), once(b.s, 'game:snapshot')])
+  expect(own.input).toEqual({ at: 120, tick: expect.any(Number) })
+  expect(peer.input).toBeUndefined()
+  expect(peer.players[0]).not.toHaveProperty('input')
+  await vi.waitFor(() => expect(p.dir).toEqual({ x: 0, y: 0 }))
+  expect((await once(a.s, 'game:snapshot'))[0].input).toBeUndefined()
 })
 
 it('sends public reaction effects and settles the same contributions for both players', async () => {

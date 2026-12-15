@@ -1,6 +1,6 @@
 import { io, type Socket } from 'socket.io-client'
 import { computed, ref, shallowRef } from 'vue'
-import type { Frame, Notices, Profile, Requests, Room, Result } from '../../../packages/protocol'
+import type { Frame, Input, Notices, Profile, Requests, Room, Result } from '../../../packages/protocol'
 import {
   defaultLoadout,
   isRelic,
@@ -157,9 +157,9 @@ export function loadHistory() {
     else history.value = rows
   })
 }
-export function move(x: number, y: number, changed: boolean) {
+export function move(dir: Input, changed: boolean) {
   if (!online.value || !socket.connected) return
   // 方向变化和松手不能因传输层正忙被丢弃，重复的保活包仍可跳过。
   const channel = changed ? socket : socket.volatile
-  channel.emit('player:input', { x, y })
+  channel.emit('player:input', dir)
 }
