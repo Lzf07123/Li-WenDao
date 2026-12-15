@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import assert from 'node:assert/strict'
 
 const clients = []
+const sequenced = new Set()
 const sects = ['shushan', 'longhu', 'baihua', 'shushan']
 const send = async (s, ...args) => assert.equal(await s.timeout(5000).emitWithAck(...args), undefined)
 const deadline = setTimeout(() => {
@@ -20,6 +21,7 @@ try {
     clients.push(s)
     const [id] = await once(s, 'welcome')
     let ticket = 0,
+      seq = 0,
       second = -1
     const player = { name: '试炼' + i, sect: sects[i] }
     if (i === 0) {
@@ -44,7 +46,12 @@ try {
         x = to.x - p.x
         y = to.y - p.y
       }
-      s.emit('player:input', { x, y })
+      // 保留一个旧版客户端，验证同局混用两种移动协议。
+      if (i === 3) s.emit('player:input', { x, y })
+      else {
+        if (f.input?.seq > 0 && f.input.seq <= seq) sequenced.add(id)
+        s.emit('player:input', { x, y, stream: f.stream, seq: ++seq })
+      }
       if (p.hp && f.options.length && ticket !== f.ticket) {
         ticket = f.ticket
         s.emit('skill:choose', { art: f.options[0], ticket }, (err) => {
@@ -68,6 +75,7 @@ try {
   await send(host, 'game:start')
   const all = await results
   const r = all[0][0]
+  assert.equal(sequenced.size, 3, 'Missing movement acknowledgements')
   assert.equal(r.team.length, 4)
   assert.deepEqual(
     r.team.map((p) => p.sect),
