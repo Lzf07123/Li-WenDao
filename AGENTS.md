@@ -33,7 +33,7 @@
 - 使用严格模式 TypeScript、ESM 和 Vue 3 `<script setup lang="ts">`。遵循 [.prettierrc.json](.prettierrc.json) 的 110 列、单引号、无分号和无尾逗号设置。Shell 脚本保留 LF 换行。
 - npm workspaces 共用根目录的 `package-lock.json`。通过 npm 更新依赖和锁文件，不提交 `node_modules/`、构建输出、截图、数据库备份或 `.env`。
 - 服务端裁定移动、伤害、升级和结算。战斗核心保持独立，不引入 Vue、Phaser、网络或数据库依赖。用 `RATE` 驱动固定步长，通过 `Battle` 注入随机源，便于固定种子复测。
-- 增删功法或调整顺序时，同时检查 `game-config` 的 `active = keys.slice(0, 6)` 和 `App.vue` 图鉴中的 `keys.slice(6)`。当前按 `arts` 的前六项识别主动功法，调整后要验证升级候选、主动功法上限、进化条件和图鉴分类。
+- 增删功法时同步检查 `game-config` 的 `active`、`passive` 和 `traits`，当前显式列出七种主动功法。验证升级候选、主动功法上限、进化条件和图鉴分类。调整 `reactions` 时核对印记时限、同目标冷却、触发顺序和 [ReactionSummary.vue](apps/web/src/ReactionSummary.vue) 的贡献明细。联动伤害不能再次触发联动。
 - 当前逻辑更新为 30 Hz，每两步发送一次快照。`shared()` 只构造公共数据，`frame()` 按玩家附加 `drops`、`options`、`ticket`。选功法时校验本人候选项和票号，拒绝重复选择。
 - 改 Socket.IO 事件时一起核对 `Requests`、`Notices`、服务端 `sock.use` 的参数数量与回调校验、事件处理函数和客户端调用。新增无载荷请求要检查 `noPayload` 列表。访客密钥 `auth.key` 不进日志、链接或广播。
 - 前端通过 `shallowRef` 整体替换快照，避免逐帧深度监听实体列表。美术和字体资源随项目本地提供，保留[字体许可证](apps/web/public/art/OFL.txt)。替换精灵图时核对 `field.ts` 中的 `cuts` 裁切坐标。
@@ -51,7 +51,7 @@
 
 | 改动范围 | 补充验证 |
 | --- | --- |
-| 战斗、功法、数值 | 用 [fixture.ts](tests/fixture.ts) 的固定种子在 [game.test.ts](tests/game.test.ts) 覆盖边界和整局结果。影响每帧计算或快照大小时运行 `npm run test:load`，比较 tick 耗时与每人流量。 |
+| 战斗、功法、数值 | 用 [fixture.ts](tests/fixture.ts) 的固定种子在 [game.test.ts](tests/game.test.ts) 覆盖边界和整局结果。用 `npm run test:balance` 对比三门派单人和四人混编的 48 局表现。影响每帧计算或快照大小时运行 `npm run test:load`，比较 tick 耗时与每人流量。联动改动另跑 `npm run test:load -- --reactions` 检查五种联动的负载。 |
 | 房间、重连、协议 | 在 [service.test.ts](tests/service.test.ts) 使用注入的内存存储，验证房间隔离、权限、断线恢复和过期释放。 |
 | 界面、输入、渲染 | [movement.test.ts](tests/movement.test.ts) 验证不同刷新率和快照延迟下的逐帧位移、转向和停步。首次用 `npx playwright install chromium` 准备浏览器。启动网关后运行 `npm run test:browser`，检查桌面和触控截图。用 `node tests/render.mjs` 单独采样角色往返移动时的 Phaser 渲染性能，无需网关。 |
 | 结算、持久化、端到端联机 | 在隔离测试环境运行 `node tests/live.mjs`。它会用四名玩家跑一局、写入战绩并校验再战，耗时约五分钟。该脚本和浏览器联测均可通过 `BASE_URL` 指定网关。 |

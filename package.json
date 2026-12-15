@@ -21,6 +21,7 @@
     "check": "vue-tsc --noEmit",
     "start": "node dist/index.mjs",
     "test": "vitest run",
+    "test:balance": "tsx tests/balance.ts",
     "test:browser": "node tests/browser.mjs",
     "test:load": "tsx tests/bench.ts"
   },
