@@ -49,6 +49,7 @@ socket.on('connect_error', (e) => {
 socket.on('disconnect', () => {
   online.value = false
   busy.value = false
+  frame.value = undefined
 })
 socket.on('welcome', (id) => {
   if (id !== self.value) {
@@ -88,6 +89,7 @@ socket.on('room:state', (r) => {
   if (own && (own.sect !== selection.value.sect || own.relic !== selection.value.relic)) remember(own)
 })
 socket.on('game:snapshot', (f) => {
+  if (room.value?.phase !== 'play' || (frame.value && f.time <= frame.value.time)) return
   const p = f.players.find((a) => a.id === self.value)
   if (p && me.value && p.lv > me.value.lv) sound('level')
   if (f.time >= 240 && (frame.value?.time ?? 0) < 240) sound('boss')
@@ -157,9 +159,9 @@ export function loadHistory() {
     else history.value = rows
   })
 }
-export function move(dir: Input, changed: boolean) {
+export function move(dir: Input, reliable: boolean) {
   if (!online.value || !socket.connected) return
-  // 方向变化和松手不能因传输层正忙被丢弃，重复的保活包仍可跳过。
-  const channel = changed ? socket : socket.volatile
+  // 起步、键盘转向、急转和松手用普通通道。连续微调和保活只需最新状态。
+  const channel = reliable ? socket : socket.volatile
   channel.emit('player:input', dir)
 }

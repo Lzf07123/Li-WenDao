@@ -58,6 +58,53 @@ describe('authoritative simulation', () => {
       expect(p.dir).toEqual({ x: 1, y: 0 })
     }
   })
+  it('同一步只执行最新序号，消费后才确认，重复包不增加位移或重设起点', () => {
+    const g = demo(2)
+    const [p, other] = g.heroes
+    const x = p.x
+    const y = p.y
+    g.resetInput(p, 7)
+    const turn = { stream: 7, seq: 3, x: 0, y: -10 }
+    expect(g.input(p, { stream: 7, seq: 1, x: 1, y: 0 })).toBe(true)
+    expect(g.input(p, turn)).toBe(true)
+    expect(g.input(p, { ...turn, seq: 2 })).toBe(false)
+    expect(g.input(p, { ...turn, y: 1 })).toBe(false)
+    expect(g.input(p, { x: 1, y: 0, at: 42 })).toBe(false)
+    expect(g.frame(p).input).toBeUndefined()
+    g.step()
+    expect([p.x, p.y]).toEqual([x, y - 6])
+    expect(g.input(p, turn)).toBe(true)
+    g.step()
+    const common = g.shared()
+    expect(common).not.toHaveProperty('stream')
+    expect(common.players[0]).not.toHaveProperty('nextMove')
+    expect(g.frame(other, common).input).toBeUndefined()
+    expect(g.frame(p, common).input).toEqual({ seq: 3, tick: 0 })
+    expect(g.input(p, { ...turn, seq: 4, y: 0 })).toBe(true)
+    expect(g.input(p, turn)).toBe(false)
+    expect(g.frame(p).input?.seq).toBe(3)
+    g.step()
+    expect(g.frame(p).input).toEqual({ seq: 4, tick: 2 })
+    expect([p.x, p.y]).toEqual([x, y - 12])
+  })
+  it('拒绝无效序号与旧流，换流清空尚未进入模拟的转向', () => {
+    const g = demo()
+    const p = g.heroes[0]
+    const move = { stream: p.stream, seq: 1, x: 1, y: 0 }
+    for (const seq of [-1, 0, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(g.input(p, { ...move, seq })).toBe(false)
+    }
+    expect(g.input(p, { ...move, x: NaN })).toBe(false)
+    expect(g.input(p, move)).toBe(true)
+    g.resetInput(p, 8)
+    expect(g.input(p, { ...move, seq: 99 })).toBe(false)
+    g.step()
+    expect(p.x).toBe(MID)
+    expect(g.frame(p).input).toBeUndefined()
+    expect(g.input(p, { ...move, stream: 8 })).toBe(true)
+    g.step()
+    expect(p.x).toBe(MID + 6)
+  })
   it('shares kills as separate drops, picks up independently, continues during offers', () => {
     const g = demo(2),
       [a, b] = g.heroes

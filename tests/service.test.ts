@@ -129,6 +129,50 @@ it('移动确认只发给本人，兼容旧输入，超时后停止并清空确�
   expect((await once(a.s, 'game:snapshot'))[0].input).toBeUndefined()
 })
 
+it('过期、重连和再战都换流，旧包不能重新启动角色', async () => {
+  const a = await guest()
+  await a.send('room:create', { name: '云', solo: true })
+  const room = [...api.rooms.values()][0]
+  const p = room.game!.heroes[0]
+  const [first] = await once(a.s, 'game:snapshot')
+  const move = { stream: first.stream, seq: 7, x: 1, y: 0 }
+  a.s.emit('player:input', move)
+  await vi.waitFor(() => expect(p.input?.seq).toBe(7))
+  // 持续发旧序号、冲突重传和非法方向，都不应延长有效期。
+  const spam = setInterval(() => {
+    a.s.emit('player:input', { ...move, seq: 6 })
+    a.s.emit('player:input', { ...move, x: -1 })
+    a.s.emit('player:input', { ...move, seq: 8, y: null })
+  }, 60)
+  try {
+    await vi.waitFor(() => expect(p.stream).not.toBe(first.stream))
+  } finally {
+    clearInterval(spam)
+  }
+  const [expired] = await once(a.s, 'game:snapshot')
+  expect(expired.input).toBeUndefined()
+  expect(p.dir).toEqual({ x: 0, y: 0 })
+  a.s.emit('player:input', { ...move, seq: 99 })
+  a.s.emit('player:input', { ...move, stream: expired.stream, seq: 1, x: -1 })
+  await vi.waitFor(() => expect(p.input?.seq).toBe(1))
+  a.s.disconnect()
+  await vi.waitFor(() => expect(p.online).toBe(false))
+  const back = await guest(a.key)
+  const [resumed] = await once(back.s, 'game:snapshot')
+  expect(resumed.stream).not.toBe(expired.stream)
+  expect(resumed.input).toBeUndefined()
+  back.s.emit('player:input', { ...move, stream: expired.stream })
+  expect((await once(back.s, 'game:snapshot'))[0].input).toBeUndefined()
+  p.hp = 0
+  api.tick()
+  await once(back.s, 'game:result')
+  await back.send('game:again')
+  const [again] = await once(back.s, 'game:snapshot')
+  expect(again.stream).not.toBe(resumed.stream)
+  back.s.emit('player:input', { ...move, stream: resumed.stream })
+  expect((await once(back.s, 'game:snapshot'))[0].input).toBeUndefined()
+})
+
 it('sends public reaction effects and settles the same contributions for both players', async () => {
   const [a, b] = await Promise.all([guest(), guest()])
   await a.send('room:create', { name: '甲' })

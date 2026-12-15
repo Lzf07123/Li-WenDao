@@ -60,6 +60,8 @@ function towards(p: Pt, q: Pt, s: number) {
 type Hero = Body & {
   reactions: Stats['reactions']
   dir: Pt
+  stream: number
+  nextMove?: Pt & { seq: number }
   input?: Frame['input']
   inv: number
   loot: (Orb & { xp: number })[]
@@ -91,6 +93,7 @@ export function hero(m: Member, n: number): Hero {
     x: MID + radius * Math.cos(angle),
     y: MID + radius * Math.sin(angle),
     dir: zero(),
+    stream: 0,
     hp: 120,
     max: 120,
     lv: 1,
@@ -121,7 +124,10 @@ function stats(p: Hero) {
 }
 function publicBody(p: Hero): Body {
   const { hp, max, online, xp, need, pending, rescue, safe } = p
-  return { ...stats(p), ...rounded(p), hp, max, online, xp, need, pending, rescue, safe }
+  // 轻推摇杆时每个快照可能只走零点几像素，取整会让队友反复误判为停步。
+  const x = Math.round(p.x * 100) / 100
+  const y = Math.round(p.y * 100) / 100
+  return { ...stats(p), x, y, hp, max, online, xp, need, pending, rescue, safe }
 }
 export function offer(p: Hero, random: () => number) {
   if (!p.pending || p.options.length) return
@@ -182,13 +188,33 @@ export class Battle {
     this.heroes = members.map((m) => hero(m, members.length))
     for (let i = 0; i < 4 * members.length; i++) this.spawn(i % members.length, 0, 105 + this.random() * 172)
   }
-  input(p: Hero, { x, y, at }: Input) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  resetInput(p: Hero, stream: number) {
+    p.stream = stream
+    p.dir = zero()
+    p.nextMove = undefined
+    p.input = undefined
+  }
+  input(p: Hero, { x, y, stream, seq, at }: Input) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false
     const len = Math.max(1, Math.hypot(x, y))
-    p.dir = { x: x / len, y: y / len }
-    // 仅回显方向变化的标记和此前已完成的步数。保活不重置起点，客户端时间不参与移动裁定。
+    const dir = { x: x / len, y: y / len }
+    const latest = p.nextMove?.seq ?? p.input?.seq
+    if (seq !== undefined) {
+      if (stream !== p.stream || !Number.isSafeInteger(seq) || seq <= 0 || at !== undefined) return false
+      if (latest !== undefined && seq <= latest) {
+        // 只允许相同序号和方向保活，不能用旧包续期或覆盖待执行的停步。
+        const current = p.nextMove ?? p.dir
+        return seq === latest && current.x === dir.x && current.y === dir.y
+      }
+      p.nextMove = { ...dir, seq }
+      return true
+    }
+    // 旧网页仍可使用时间标记。同一输入流一旦采用序号，就不再接受无序号的方向。
+    if (stream !== undefined || latest !== undefined) return false
+    p.dir = dir
     if (at === undefined || !Number.isSafeInteger(at) || at < 0) p.input = undefined
     else if (p.input?.at !== at) p.input = { at, tick: this.ticks }
+    return true
   }
   select(p: Hero, k: Art, ticket: number) {
     return choose(p, k, ticket, this.random)
@@ -362,6 +388,13 @@ export class Battle {
     p.inv = Math.max(0, p.inv - dt)
     p.safe = p.inv > 0
     if (!p.online) return
+    if (p.nextMove) {
+      // 同一步内只消费最新意图。快照只能确认已经进入逻辑步的输入。
+      const { x, y, seq } = p.nextMove
+      p.dir = { x, y }
+      p.input = { seq, tick: this.ticks - 1 }
+      p.nextMove = undefined
+    }
     if (!p.hp) {
       const helper = this.heroes.find((h) => h.online && h.hp > 0 && dist(h, p) < 87)
       p.rescue = helper ? p.rescue + dt : 0
@@ -559,6 +592,7 @@ export class Battle {
   frame(p: Hero, common = this.shared()): Frame {
     return {
       ...common,
+      stream: p.stream,
       input: p.input,
       drops: p.loot.map((o) => ({ id: o.id, ...rounded(o) })),
       options: p.options,

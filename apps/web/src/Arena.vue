@@ -3,7 +3,6 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { LogOut, Swords, ChevronsUp, ChevronDown, CircleArrowUp, Compass } from 'lucide-vue-next'
 import {
   DURATION,
-  RATE,
   keys,
   arts,
   evolutions,
@@ -18,6 +17,7 @@ import {
 } from '../../../packages/game-config'
 import { frame, me, self, send, move, toast } from './session'
 import { direction, dragStick, stickRadius } from './controls'
+import { InputStream } from './commands'
 const props = defineProps<{ detail: boolean; motion: boolean; covered: boolean }>()
 defineEmits<{ exit: [] }>()
 const field = ref<HTMLElement>()
@@ -56,29 +56,28 @@ const joy = ref({ x: 0, y: 0 }),
 const down = new Set<string>()
 const input = () => direction(down, joy.value)
 let pointer = -1,
-  sent = input(),
-  changedAt = 0,
-  sentAt = -Infinity,
+  inputs = new InputStream(),
   timer: number | undefined,
   dispose: (() => void) | undefined,
   finished = false
 function update(dragging = false) {
-  const d = input()
-  const changed = d.x !== sent.x || d.y !== sent.y
-  const now = performance.now()
   clearTimeout(timer)
-  // 同向微调合并到一个逻辑步内。起步、急转、松手和键盘输入直接发送。
-  const wait = sentAt + 1000 / RATE - now
-  if (dragging && wait > 0 && d.x * sent.x + d.y * sent.y > 0) {
-    timer = window.setTimeout(update, wait)
-    return
-  }
-  if (changed) changedAt = Math.max(changedAt + 1, Math.round(now))
-  if (changed || d.x || d.y) move({ ...d, at: changedAt }, changed)
-  sent = d
-  sentAt = now
-  if (d.x || d.y) timer = window.setTimeout(update, 50)
+  if (!frame.value) return
+  const { packet, reliable, delay } = inputs.poll(input(), performance.now(), dragging)
+  if (packet) move(packet, !!reliable)
+  if (delay !== undefined && !finished) timer = window.setTimeout(() => update(dragging), delay)
 }
+watch(
+  frame,
+  (next, prev) => {
+    if (!next || !prev || next.stream !== prev.stream) {
+      inputs = new InputStream(next?.stream)
+      update()
+    }
+    inputs.acknowledge(next?.input)
+  },
+  { immediate: true, flush: 'sync' }
+)
 function key(e: KeyboardEvent) {
   if (e.repeat || props.covered) return
   if (/^Digit[123]$/.test(e.code) && e.type === 'keydown') {
@@ -126,7 +125,7 @@ onMounted(async () => {
     dispose = mount(field.value!, {
       frame: () => frame.value,
       me: () => me.value,
-      dir: () => ({ ...input(), at: changedAt }),
+      dir: () => inputs.read(input()),
       details: () => props.detail,
       motion: () => props.motion
     })

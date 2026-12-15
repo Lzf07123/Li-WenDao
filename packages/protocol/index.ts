@@ -1,6 +1,8 @@
 import type { Achievement, Art, Loadout, Reaction } from '../game-config'
 export type Pt = { x: number; y: number }
-export type Input = Pt & { at?: number }
+export type Input = Pt &
+  ({ stream: number; seq: number; at?: never } | { stream?: never; seq?: never; at?: number })
+export type InputAck = { tick: number } & ({ seq: number; at?: never } | { at: number; seq?: never })
 export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
 export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
 export type Profile = { bound: boolean; achievements: Achievement[] }
@@ -50,7 +52,8 @@ export type Effect = Pt & {
 }
 export type Frame = {
   time: number
-  input?: { at: number; tick: number }
+  stream?: number
+  input?: InputAck
   players: Body[]
   enemies: Unit[]
   shots: Orb[]
