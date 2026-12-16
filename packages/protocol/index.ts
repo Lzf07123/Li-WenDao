@@ -2,6 +2,7 @@ import type { Achievement, Art, Loadout, Reaction } from '../game-config'
 export type Pt = { x: number; y: number }
 export type Input = Pt &
   ({ stream: number; seq: number; at?: never } | { stream?: never; seq?: never; at?: number })
+export type PollingInput = { token: string; input: Extract<Input, { seq: number }> }
 export type InputAck = { tick: number } & ({ seq: number; at?: never } | { at: number; seq?: never })
 export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
 export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
@@ -42,6 +43,7 @@ export type Unit = Pt & {
   mired?: boolean
 }
 export type Orb = Pt & { id: number }
+export type Shot = Orb & { velocity?: Pt }
 export type Zone = Pt & { r: number; until: number; kind: 'bolt' | 'dash'; from?: Pt }
 export type Effect = Pt & {
   kind: Art | Reaction | 'kill' | 'hurt' | 'heal' | 'strike'
@@ -56,7 +58,7 @@ export type Frame = {
   input?: InputAck
   players: Body[]
   enemies: Unit[]
-  shots: Orb[]
+  shots: Shot[]
   drops: Orb[]
   zones: Zone[]
   fx: Effect[]
@@ -78,7 +80,7 @@ export interface Requests {
   history: (ack: (rows: Result[]) => void) => void
 }
 export interface Notices {
-  welcome: (id: string) => void
+  welcome: (id: string, inputToken?: string) => void
   profile: (profile: Profile) => void
   'room:state': (room: Room | null) => void
   'game:snapshot': (frame: Frame) => void

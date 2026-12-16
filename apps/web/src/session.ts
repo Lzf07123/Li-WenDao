@@ -1,6 +1,15 @@
 import { io, type Socket } from 'socket.io-client'
 import { computed, ref, shallowRef } from 'vue'
-import type { Frame, Input, Notices, Profile, Requests, Room, Result } from '../../../packages/protocol'
+import type {
+  Frame,
+  Input,
+  Notices,
+  PollingInput,
+  Profile,
+  Requests,
+  Room,
+  Result
+} from '../../../packages/protocol'
 import {
   defaultLoadout,
   isRelic,
@@ -50,31 +59,77 @@ socket.on('connect_error', (e) => {
 })
 let pendingMove: Input | undefined
 let heldMove: Input | undefined
+let inputToken: string | undefined
+let sentAt = -Infinity
+const posting = new Set<AbortController>()
+function clearMoves() {
+  pendingMove = undefined
+  heldMove = undefined
+  sentAt = -Infinity
+  for (const request of posting) request.abort()
+  posting.clear()
+}
+async function supplementMove(input: Input, reliable: boolean) {
+  if (!inputToken || input.seq === undefined) return
+  // 长轮询的 POST 可能比输入超时还慢。为转向和松手留一个并发名额，不排队补发旧方向。
+  if (!reliable && (posting.size >= 2 || performance.now() - sentAt < 180)) return
+  if (posting.size >= 3) {
+    const oldest = posting.values().next().value!
+    oldest.abort()
+    posting.delete(oldest)
+  }
+  sentAt = performance.now()
+  const request = new AbortController()
+  posting.add(request)
+  const timeout = window.setTimeout(() => request.abort(), 1500)
+  try {
+    await fetch('/api/input', {
+      method: 'POST',
+      mode: 'same-origin',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: inputToken, input } satisfies PollingInput),
+      signal: request.signal
+    })
+  } catch {
+    // 原有 Socket.IO 通道仍会发送，补发失败时无需另建重试队列。
+  } finally {
+    clearTimeout(timeout)
+    posting.delete(request)
+  }
+}
 function flushMove(dir = pendingMove) {
   pendingMove = undefined
-  if (dir && frame.value && dir.stream === frame.value.stream && socket.connected)
+  if (dir && frame.value && dir.stream === frame.value.stream && socket.connected) {
+    sentAt = performance.now()
     socket.emit('player:input', dir)
+  }
 }
 socket.on('connect', () => {
   const engine = socket.io.engine
   if (engine.transport.name !== 'polling') return
   // 长轮询一次只能发一个 POST。空闲时立即续发，心跳应答排队时随它一起发。
   const keepAlive = () => flushMove(pendingMove ?? heldMove)
-  engine.on('drain', flushMove)
-  engine.on('ping', keepAlive)
-  socket.once('disconnect', () => {
+  const clear = () => {
     engine.off('drain', flushMove)
     engine.off('ping', keepAlive)
-  })
+    engine.off('upgrade', clear)
+    socket.off('disconnect', clear)
+    inputToken = undefined
+    clearMoves()
+  }
+  engine.on('drain', flushMove)
+  engine.on('ping', keepAlive)
+  engine.once('upgrade', clear)
+  socket.once('disconnect', clear)
 })
 socket.on('disconnect', () => {
-  pendingMove = undefined
-  heldMove = undefined
   online.value = false
   busy.value = false
   frame.value = undefined
 })
-socket.on('welcome', (id) => {
+socket.on('welcome', (id, token) => {
+  inputToken = token
   if (id !== self.value) {
     profile.value = undefined
     history.value = []
@@ -104,8 +159,7 @@ socket.on('profile', (next) => {
 socket.on('room:state', (r) => {
   if (r?.phase !== 'play') {
     frame.value = undefined
-    pendingMove = undefined
-    heldMove = undefined
+    clearMoves()
   }
   if (r?.phase !== 'end') {
     result.value = undefined
@@ -117,6 +171,7 @@ socket.on('room:state', (r) => {
 })
 socket.on('game:snapshot', (f) => {
   if (room.value?.phase !== 'play' || (frame.value && f.time <= frame.value.time)) return
+  if (f.stream !== frame.value?.stream) clearMoves()
   const p = f.players.find((a) => a.id === self.value)
   if (p && me.value && p.lv > me.value.lv) sound('level')
   if (f.time >= 240 && (frame.value?.time ?? 0) < 240) sound('boss')
@@ -191,6 +246,8 @@ export function move(dir: Input, reliable: boolean) {
   const transport = socket.io.engine.transport
   if (transport.name === 'polling') {
     heldMove = dir.x || dir.y ? dir : undefined
+    if (transport.writable) sentAt = performance.now()
+    else void supplementMove(dir, reliable)
     if (!reliable && !transport.writable) {
       pendingMove = dir
       return

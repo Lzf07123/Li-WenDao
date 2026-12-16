@@ -154,6 +154,47 @@ it('长轮询等待期间只保留最新快照，与排队的开局回调一同�
   await post('41')
 })
 
+it('长轮询可以并行补发移动，临时凭证只对当前连接有效，迟到的方向不能覆盖松手', async () => {
+  const key = randomBytes(24).toString('hex')
+  const s = io(url, { auth: { key }, transports: ['polling'], forceNew: true })
+  clients.push(s)
+  const [id, token] = await once(s, 'welcome')
+  expect(token).toBeTruthy()
+  expect(token).not.toBe(key)
+  expect(token).not.toBe(id)
+  await s.emitWithAck('room:create', { name: '云', solo: true })
+  const game = [...api.rooms.values()][0].game!
+  const p = game.heroes[0]
+  const dir = { stream: p.stream, seq: 1, x: 1, y: 0 }
+  const post = (input: object, credential = token) =>
+    api.app.inject({
+      method: 'POST',
+      url: '/api/input',
+      payload: { token: credential, input }
+    })
+  expect((await post(dir, id)).statusCode).toBe(403)
+  expect((await post({ x: 1, y: 0 })).statusCode).toBe(400)
+  expect((await post({ ...dir, padding: 'x'.repeat(2048) })).statusCode).toBe(413)
+  expect(p.nextMove).toBeUndefined()
+  expect((await post(dir)).statusCode).toBe(204)
+  api.tick()
+  expect(p.input?.seq).toBe(1)
+  expect(p.dir.x).toBe(1)
+  await post({ ...dir, seq: 3, x: 0 })
+  await post({ ...dir, seq: 4, stream: dir.stream + 1 })
+  s.emit('player:input', { ...dir, seq: 2, x: -1 })
+  await s.emitWithAck('history')
+  api.tick()
+  expect(p.input?.seq).toBe(3)
+  expect(p.dir.x).toBe(0)
+  s.disconnect()
+  await vi.waitFor(() => expect(p.online).toBe(false))
+  const back = await guest(key)
+  expect(back.id).toBe(id)
+  expect((await post({ ...dir, stream: p.stream })).statusCode).toBe(403)
+  expect(p.nextMove).toBeUndefined()
+})
+
 it('协商压缩和不支持压缩的 WebSocket 客户端都能读取大快照', async () => {
   const a = await guest()
   const b = io(url, {

@@ -50,6 +50,7 @@ function range(k: Art, lv: number) {
 export const clamp = (x: number) => Math.max(EDGE, Math.min(SIZE - EDGE, x))
 const pos = ({ x, y }: Pt) => ({ x, y })
 const rounded = ({ x, y }: Pt) => ({ x: Math.round(x), y: Math.round(y) })
+const precise = ({ x, y }: Pt) => ({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 })
 const dist = (a: Pt, b: Pt) => Math.hypot(b.x - a.x, b.y - a.y)
 const zero = () => ({ x: 0, y: 0 })
 function towards(p: Pt, q: Pt, s: number) {
@@ -125,9 +126,7 @@ function stats(p: Hero) {
 function publicBody(p: Hero): Body {
   const { hp, max, online, xp, need, pending, rescue, safe } = p
   // 轻推摇杆时每个快照可能只走零点几像素，取整会让队友反复误判为停步。
-  const x = Math.round(p.x * 100) / 100
-  const y = Math.round(p.y * 100) / 100
-  return { ...stats(p), x, y, hp, max, online, xp, need, pending, rescue, safe }
+  return { ...stats(p), ...precise(p), hp, max, online, xp, need, pending, rescue, safe }
 }
 export function offer(p: Hero, random: () => number) {
   if (!p.pending || p.options.length) return
@@ -575,7 +574,7 @@ export class Battle {
       players: this.heroes.map(publicBody),
       fx: this.fx,
       zones: this.zones,
-      shots: this.shots.map((s) => ({ id: s.id, ...rounded(s) })),
+      shots: this.shots.map((s) => ({ id: s.id, ...precise(s), velocity: precise(s.dir) })),
       enemies: this.enemies.map((e) => ({
         id: e.id,
         ...rounded(e),

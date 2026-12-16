@@ -12,7 +12,17 @@ import {
   RULESET_VERSION,
   type Loadout
 } from '../../../packages/game-config'
-import type { Frame, Notices, Profile, Reply, Requests, Result, Room } from '../../../packages/protocol'
+import type {
+  Frame,
+  Input,
+  Notices,
+  PollingInput,
+  Profile,
+  Reply,
+  Requests,
+  Result,
+  Room
+} from '../../../packages/protocol'
 
 interface Store {
   ping(): Promise<void>
@@ -61,6 +71,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     pingTimeout: 6000
   })
   const clients = new Map<string, Client>()
+  const pollingInputs = new Map<string, (input: Input) => void>()
   const rooms = new Map<string, Session>()
   let nextStream = 0
   // A reconnect must see its own committed binding and achievements. Unrelated rooms need not wait.
@@ -75,6 +86,15 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   app.get('/api/health', async () => {
     await store.ping()
     return { status: 'ok', version: RULESET_VERSION }
+  })
+  // 仅补发已有连接的序号输入。HTTP 返回不代表该方向已生效，确认仍以快照为准。
+  app.post<{ Body: PollingInput }>('/api/input', { bodyLimit: 2048 }, (req, reply) => {
+    const receive = pollingInputs.get(req.body?.token)
+    if (!receive) return reply.code(403).send()
+    const input = req.body.input
+    if (input?.seq === undefined) return reply.code(400).send()
+    receive(input)
+    return reply.code(204).send()
   })
 
   function broadcast(s: Session) {
@@ -169,8 +189,29 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     clients.set(id, c)
     clearTimeout(c.timer)
     c.peer = sock
+    let window = Date.now(),
+      events = 0
+    function takeEvent() {
+      if (Date.now() - window > 1000) {
+        events = 0
+        window = Date.now()
+      }
+      return ++events <= 100
+    }
+    function receiveInput(dir: Input) {
+      const game = c.room?.game,
+        p = game?.heroes.find((h) => h.id === id)
+      if (c.peer === sock && game && !game.result && p?.online && dir && game.input(p, dir)) {
+        // 已停步的序号继续用于拒绝旧包，直到下次起步或离开本局。
+        c.lastInput = dir.seq !== undefined && !dir.x && !dir.y ? undefined : performance.now()
+      }
+    }
     const transport = sock.conn.transport
     if (transport.name === 'polling') {
+      const token = randomUUID()
+      pollingInputs.set(token, (input) => {
+        if (takeEvent()) receiveInput(input)
+      })
       // 新 GET 可写时，在 Engine.IO 刷出心跳或回调前附带最新快照，避免再空等一次往返。
       const flush = () => {
         const frame = c.snapshot
@@ -178,6 +219,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
         if (frame && c.room?.phase === 'play') sock.volatile.emit('game:snapshot', frame)
       }
       const clear = () => {
+        pollingInputs.delete(token)
         transport.off('ready', flush)
         sock.conn.off('upgrade', clear)
         sock.off('disconnect', clear)
@@ -186,22 +228,16 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       transport.prependListener('ready', flush)
       sock.conn.once('upgrade', clear)
       sock.once('disconnect', clear)
-    }
-    sock.emit('welcome', id)
+      sock.emit('welcome', id, token)
+    } else sock.emit('welcome', id)
     sock.emit('profile', sock.data.profile)
     if (c.room) {
       markOnline(c.room, id, true)
       if (c.room.game?.result) sock.emit('game:result', c.room.game.result)
     } else sock.emit('room:state', null)
     // Restrict commands per socket and require a reply callback on mutations.
-    let window = Date.now(),
-      events = 0
     sock.use(([event, ...args], next) => {
-      if (Date.now() - window > 1000) {
-        events = 0
-        window = Date.now()
-      }
-      if (++events > 100) return
+      if (!takeEvent()) return
       const noPayload = ['room:leave', 'game:start', 'game:again', 'history'].includes(event)
       if (args.length !== (event === 'player:input' || noPayload ? 1 : 2)) return
       if (event !== 'player:input' && typeof args.at(-1) !== 'function') return
@@ -294,14 +330,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       }
       ack()
     })
-    sock.on('player:input', (dir) => {
-      const game = c.room?.game,
-        p = game?.heroes.find((h) => h.id === id)
-      if (c.peer === sock && game && !game.result && p?.online && dir && game.input(p, dir)) {
-        // 已停步的序号继续用于拒绝旧包，直到下次起步或离开本局。
-        c.lastInput = dir.seq !== undefined && !dir.x && !dir.y ? undefined : performance.now()
-      }
-    })
+    sock.on('player:input', receiveInput)
     sock.on('skill:choose', (req, ack) => {
       const game = c.room?.game,
         p = game?.heroes.find((h) => h.id === id)

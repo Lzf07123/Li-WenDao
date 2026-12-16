@@ -1,12 +1,13 @@
 import { EDGE, RATE, SIZE, mobs, pace } from '../../../packages/game-config'
-import type { Body, Frame, Pt, Unit } from '../../../packages/protocol'
+import type { Body, Frame, Pt, Shot, Unit } from '../../../packages/protocol'
 import type { LocalInput } from './commands'
 
 const interval = (2 * 1000) / RATE // 每两次逻辑更新发送一次快照，单位为毫秒
 const predictionLimit = 2.5 * interval // 漏一包后再容许一个逻辑步的抖动
 const confirmedLimit = 4 * interval
-const maxGapTicks = 12 // 400 ms，与服务端输入超时一致
-const maxGap = (maxGapTicks * 1000) / RATE
+const inputTimeout = 400
+// 云端转发可能成批交付下行快照，此时上行输入仍在生效。
+const deliveryLimit = 9 * interval
 const renderDelay = 1.25 * interval
 type Step = Pt & { from: number; to: number } // 这一段的速度，单位为像素/毫秒
 const clamp = (x: number) => Math.max(EDGE, Math.min(SIZE - EDGE, x))
@@ -26,7 +27,7 @@ function replay(
 ) {
   // 旧方向可能因上行抖动多走了一步。保留未确认的转向，只补算快照尚未覆盖的时间。
   const through = commands[0].at + simulated
-  const start = Math.max(through, snapshotAt - maxGap)
+  const start = Math.max(through, snapshotAt - deliveryLimit)
   let target: Pt = me
   for (let i = 0; i < commands.length; i++) {
     const from = Math.max(start, commands[i].at)
@@ -82,6 +83,7 @@ export class Movement {
   private previous?: Frame
   private latest?: Frame
   private enemies = new Map<number, Unit>()
+  private shotStart = new Map<number, number>()
   private span = 0
 
   private clearPrediction() {
@@ -100,6 +102,16 @@ export class Movement {
     const limit = (speed * this.elapsed * 1.25) / 1000
     const blend = distance * this.blend > limit ? limit / distance : this.blend
     return { x: target.x, y: target.y, blend, resting: false }
+  }
+
+  shot(p: Shot): Pt {
+    if (!p.velocity) return p
+    // 快照成批追上时渲染时钟可能还在上一包之前，不能把新飞弹画到起点后方。
+    const time = this.latest?.time ?? 0
+    const first = this.shotStart.get(p.id) ?? time
+    const offset = Math.min(this.renderAge, Math.max(inputTimeout, this.horizon)) / 1000
+    const seconds = Math.max(first - time, offset)
+    return { x: p.x + p.velocity.x * seconds, y: p.y + p.velocity.y * seconds }
   }
 
   enemy(p: Unit, shown: Pt) {
@@ -132,8 +144,10 @@ export class Movement {
     const fresh = changedStream || tick !== this.serverTick
     const gapTicks = tick - (this.serverTick ?? tick)
     const gap = (gapTicks * 1000) / RATE
+    const commands = dir.commands
+    const maxGap = commands ? deliveryLimit : inputTimeout
     // 断流后可能先收到积压的旧包。只有服务器时间也跨过长间隔，才重置本机位置。
-    const reset = this.serverTick === undefined || gapTicks < 0 || gapTicks > maxGapTicks
+    const reset = this.serverTick === undefined || gapTicks < 0 || gap > maxGap
     const silence = now - this.receivedAt
     const rebuffer =
       reset || (fresh && (elapsed > confirmedLimit || gapTicks === 0 || silence > maxGap + interval))
@@ -157,6 +171,11 @@ export class Movement {
       this.latest = frame
       this.enemies.clear()
       if (this.previous) for (const e of this.previous.enemies) this.enemies.set(e.id, e)
+      const starts = this.shotStart
+      this.shotStart = new Map()
+      for (const s of frame.shots) {
+        this.shotStart.set(s.id, rebuffer ? frame.time : (starts.get(s.id) ?? frame.time))
+      }
       this.span = gap
       this.stream = frame.stream
       this.serverTick = tick
@@ -170,13 +189,12 @@ export class Movement {
     this.blend = rebuffer || remaining <= 0 ? 1 : elapsed / (elapsed + remaining)
 
     const ack = frame.input
-    const commands = dir.commands
     const matched = commands && ack?.seq !== undefined && commands[0]?.seq === ack.seq
     const confirmedInput = commands
       ? ack?.seq !== undefined && ack.seq === commands.at(-1)?.seq
       : dir.at !== undefined && ack?.at === dir.at
     const waiting =
-      dir.at !== undefined && !confirmedInput && now - dir.at < (commands ? maxGap : predictionLimit)
+      dir.at !== undefined && !confirmedInput && now - dir.at < (commands ? inputTimeout : predictionLimit)
     if (!me || !me.hp || !me.online || reset || this.id !== me.id || !this.local || !this.anchor) {
       this.local = me && { x: me.x, y: me.y }
       this.clearPrediction()
@@ -207,11 +225,11 @@ export class Movement {
       // 小于 45° 的连续转向保留一个快照周期的横向校正，急转时立即结束。
       if (cross >= dot) this.steeringUntil = 0
       else if (cross > 0) this.steeringUntil = now + interval
-      const limit = commands?.length ? 2 * predictionLimit : confirmedInput ? confirmedLimit : predictionLimit
+      const limit = commands?.length ? inputTimeout : confirmedInput ? confirmedLimit : predictionLimit
       const until = Math.min(now, this.receivedAt + Math.max(limit, this.horizon))
       // 同一刷新周期的触控回调可能略晚于帧时间戳。只在长帧起步或急转时裁掉按下前的时间。
       const from =
-        turn && elapsed > 1000 / RATE && dir.at !== undefined
+        turn && elapsed > 1000 / RATE + 1e-6 && dir.at !== undefined
           ? Math.max(this.renderedAt, dir.at)
           : this.renderedAt
       const dt = Math.min(predictionLimit, Math.max(0, until - from))
@@ -256,9 +274,9 @@ export class Movement {
         (commands[0].x !== 0 || commands[0].y !== 0) &&
         (this.previous?.input?.seq !== ack.seq ||
           this.previous.players.some((old) => old.id === me.id && (old.x !== me.x || old.y !== me.y)))
-      // 上行失联时限制领先距离。序号输入扣除快照年龄，转身靠近服务器位置不受限。
-      const age = commands ? Math.min(maxGap, now - this.snapshotAt) : 0
-      const lead = speed * (2 * predictionLimit + age)
+      // 确认可能晚于多次正常下行。收包稀疏时再计入快照年龄，转身靠近服务器位置不受限。
+      const age = Math.min(inputTimeout, now - this.snapshotAt)
+      const lead = speed * (commands ? Math.max(deliveryLimit, this.horizon + age) : 2 * predictionLimit)
       const offset = { x: next.x - me.x, y: next.y - me.y }
       const distance = Math.hypot(offset.x, offset.y)
       if (advancing || distance <= lead) this.local = next
