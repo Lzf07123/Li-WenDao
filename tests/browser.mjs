@@ -36,6 +36,50 @@ async function visit(i) {
   await page.getByLabel('道号', { exact: true }).fill(['云中客', '竹间月', '听雨客', '江上雪'][i])
   return page
 }
+async function checkPolling() {
+  const page = await browser.newPage()
+  page.setDefaultTimeout(10000)
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.addInitScript(() => {
+    // 模拟网关拒绝 WebSocket 握手。
+    window.WebSocket = class {
+      constructor() {
+        queueMicrotask(() => this.onerror(new Event('error')))
+      }
+    }
+  })
+  await page.goto(url)
+  await page.getByText('已连接').waitFor()
+  await page.getByLabel('道号', { exact: true }).fill('行云')
+  await button(page, '单人修炼')
+  await page.locator('.meter.health').first().waitFor()
+  // 暂扣第一个移动 POST 的回包，保活和松手都应在它返回前送达。
+  const release = Promise.withResolvers()
+  await page.route('**/socket.io/**', async (route) => {
+    if (!route.request().postData()?.includes('player:input')) return route.continue()
+    const response = await route.fetch()
+    await release.promise
+    await route.fulfill({ response })
+  })
+  const sent = (x) =>
+    page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/api/input' && r.request().postDataJSON().input.x === x
+    )
+  try {
+    const keepAlive = sent(1)
+    await page.keyboard.down('KeyD')
+    assert.equal((await keepAlive).status(), 204)
+    const stop = sent(0)
+    await page.keyboard.up('KeyD')
+    assert.equal((await stop).status(), 204)
+  } finally {
+    release.resolve()
+  }
+  await button(page, '退出秘境')
+  await button(page, '确认退出')
+  await page.getByText('单人修炼').waitFor()
+  await page.close()
+}
 try {
   const pages = await Promise.all([0, 1, 2, 3].map(visit))
   const [host, mobile] = pages
@@ -108,8 +152,9 @@ try {
   await snap(host, 'solo')
   await button(host, '退出秘境')
   await button(host, '确认退出')
+  await checkPolling()
   assert.deepEqual(errors, [])
-  console.log('Desktop + touch + reactions manual + 4-player room + gameplay + refresh + solo passed')
+  console.log('Desktop + touch + manual + 4-player room + gameplay + refresh + solo + polling passed')
 } finally {
   await browser.close()
 }

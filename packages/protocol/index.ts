@@ -2,6 +2,7 @@ import type { Achievement, Art, Loadout, Reaction } from '../game-config'
 export type Pt = { x: number; y: number }
 export type Input = Pt &
   ({ stream: number; seq: number; at?: never } | { stream?: never; seq?: never; at?: number })
+export type PollingInput = { token: string; input: Extract<Input, { seq: number }> }
 export type InputAck = { tick: number } & ({ seq: number; at?: never } | { at: number; seq?: never })
 export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
 export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
@@ -78,7 +79,7 @@ export interface Requests {
   history: (ack: (rows: Result[]) => void) => void
 }
 export interface Notices {
-  welcome: (id: string) => void
+  welcome: (id: string, inputToken?: string) => void
   profile: (profile: Profile) => void
   'room:state': (room: Room | null) => void
   'game:snapshot': (frame: Frame) => void
