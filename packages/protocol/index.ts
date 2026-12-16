@@ -43,6 +43,7 @@ export type Unit = Pt & {
   mired?: boolean
 }
 export type Orb = Pt & { id: number }
+export type Shot = Orb & { velocity?: Pt }
 export type Zone = Pt & { r: number; until: number; kind: 'bolt' | 'dash'; from?: Pt }
 export type Effect = Pt & {
   kind: Art | Reaction | 'kill' | 'hurt' | 'heal' | 'strike'
@@ -57,7 +58,7 @@ export type Frame = {
   input?: InputAck
   players: Body[]
   enemies: Unit[]
-  shots: Orb[]
+  shots: Shot[]
   drops: Orb[]
   zones: Zone[]
   fx: Effect[]

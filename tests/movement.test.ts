@@ -185,6 +185,126 @@ describe('移动指令流', () => {
 
 describe('战场移动显示', () => {
   it.each([
+    { lag: 15, scenario: '起步晚 500 毫秒生效时持续移动' },
+    { lag: Infinity, scenario: '上行中断时限制预测距离' }
+  ])('下行保持 15 Hz，$scenario', ({ lag }) => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const motion = new Movement()
+    const stream = new InputStream(hero.stream)
+    const packet = stream.poll(right, 0).packet!
+    let frame = game.frame(hero)
+    for (let i = 0; i <= 120; i++) {
+      if (i && i % 2 === 0) {
+        if (game.ticks === lag) game.input(hero, packet)
+        game.step()
+        if (game.ticks % 2 === 0) {
+          frame = game.frame(hero)
+          stream.acknowledge(frame.input)
+        }
+      }
+      motion.update((i * 1000) / 60, frame, frame.players[0], stream.read(right))
+      if (Number.isFinite(lag) || i <= 30) expect(motion.local!.x).toBeCloseTo(MID + (i * pace(0)) / 60)
+      if (lag === Infinity) expect(motion.local!.x - hero.x).toBeLessThanOrEqual(pace(0) * 0.6 + 1e-6)
+    }
+  })
+
+  it('快照提前到达时，已有飞弹连续移动，新飞弹不倒推到首次出现的位置之前', () => {
+    const game = demo()
+    const frame = game.frame(game.heroes[0])
+    const motion = new Movement()
+    const shot = { id: 1, x: 500, y: 400, velocity: { x: 156, y: 0 } }
+    frame.shots = [shot]
+    motion.update(0, frame, frame.players[0], stop)
+    const moved = { ...shot, x: shot.x + (shot.velocity.x * 6) / RATE }
+    const fresh = { ...shot, id: 2 }
+    const early = { ...frame, time: 6 / RATE, shots: [moved, fresh] }
+    motion.update(16, early, early.players[0], stop)
+    expect(motion.shot(moved).x - shot.x).toBeCloseTo(156 * 0.02)
+    expect(motion.shot(fresh).x).toBe(fresh.x)
+  })
+
+  it('飞弹从首包起逐帧直飞，跨出角色边界也不贴墙，长时间断流后停止外推', () => {
+    const game = demo()
+    const hero = game.heroes[0]
+    const motion = new Movement()
+    const stream = new InputStream(hero.stream)
+    const x = SIZE - EDGE - 20
+    game.shots.push({ id: 90, x, y: 500, dir: { x: 156, y: 0 }, expire: 4 })
+    let frame = game.frame(hero)
+    for (let i = 0; i <= 60; i++) {
+      if (i && i % 12 === 0) {
+        for (let j = 0; j < 6; j++) game.step()
+        frame = game.frame(hero)
+      }
+      motion.update((i * 1000) / 60, frame, frame.players[0], stream.read(stop))
+      const shown = motion.shot(frame.shots[0])
+      expect(shown.x).toBeCloseTo(x + (156 * i) / 60)
+      expect(shown.y).toBe(500)
+    }
+    const shot = frame.shots[0]
+    const last = shot.x
+    motion.update(1800, frame, frame.players[0], stream.read(stop))
+    const frozen = motion.shot(shot)
+    expect(frozen.x).toBeGreaterThan(last)
+    expect(frozen.x - last).toBeLessThanOrEqual(156 * 0.6)
+    motion.update(2100, frame, frame.players[0], stream.read(stop))
+    expect(motion.shot(shot)).toEqual(frozen)
+    expect(shot.x).toBe(last)
+    const legacy = { id: 91, x: 42, y: 77 }
+    expect(motion.shot(legacy)).toEqual(legacy)
+  })
+
+  it.each([30, 60, 144])('%i Hz 每 467 毫秒成批收包，直行、折返和松手不能重置镜头', (fps) => {
+    const game = demo(2)
+    const [hero, friend] = game.heroes
+    const motion = new Movement()
+    const stream = new InputStream(hero.stream)
+    const left = { x: -1, y: 0 }
+    friend.x = 420 // 给队友留足六秒的直线路程。
+    const ally = { x: friend.x, y: friend.y }
+    const wolf = { x: 400, y: 800 }
+    let frame = game.frame(hero)
+    const monster = { ...frame.enemies[0], kind: 1, ...wolf }
+    frame.enemies = [monster]
+    let packet: Input
+    let x = hero.x
+    game.input(friend, right)
+    // 先站定一秒。输入从采样到出现在下行时间线上相差 13 步，每 14 步一起交付。
+    for (let i = 0; i <= 6 * fps; i++) {
+      const now = (i * 1000) / fps
+      const dir = i < fps ? stop : i < 3 * fps ? right : i < 5 * fps ? left : stop
+      const sent = stream.poll(dir, now)
+      if (sent.packet) packet = sent.packet
+      if ((game.ticks + 14) * fps <= i * RATE) {
+        for (let j = 0; j < 14; j++) {
+          if ([43, 103, 163].includes(game.ticks)) game.input(hero, packet!)
+          game.step()
+        }
+        frame = game.frame(hero)
+        frame.enemies = [{ ...monster, x: monster.x + game.ticks * 3 }]
+        stream.acknowledge(frame.input)
+      }
+      motion.update(now, frame, frame.players[0], stream.read(dir))
+      const dx = motion.local!.x - x
+      const friendTarget = motion.teammate(frame.players[1], ally)
+      const allyStep = (friendTarget.x - ally.x) * friendTarget.blend
+      const enemyTarget = motion.enemy(frame.enemies[0], wolf)
+      const wolfStep = (enemyTarget.x - wolf.x) * enemyTarget.blend
+      if (dir.x) expect(Math.abs((dx * fps) / pace(0) - dir.x)).toBeLessThan(0.101)
+      else expect(dx).toBeCloseTo(0)
+      if (i > 3 * fps) {
+        expect(allyStep * fps).toBeCloseTo(pace(0))
+        expect(wolfStep * fps).toBeCloseTo(RATE * 3)
+      }
+      x = motion.local!.x
+      ally.x += allyStep
+      wolf.x += wolfStep
+    }
+    expect(Math.abs(x - hero.x)).toBeLessThanOrEqual(pace(0) / RATE + Math.SQRT1_2)
+  })
+
+  it.each([
     { fps: 30, stride: 6, lag: 6, delays: [0] },
     { fps: 60, stride: 6, lag: 6, delays: [0] },
     { fps: 144, stride: 10, lag: 10, delays: [0] },

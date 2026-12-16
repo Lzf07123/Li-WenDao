@@ -312,7 +312,8 @@ export function mount(parent: HTMLElement, source: Paint) {
         point(c, z, Math.max(0, z.r * (1 - (z.until - f.time) / 1.2)), '#ff432d92')
       }
       for (const d of f.drops) gem(c, d)
-      for (const s of f.shots) {
+      for (const shot of f.shots) {
+        const s = this.movement.shot(shot)
         point(c, s, 10, '#e6593a')
         point(c, s, 6, '#fff29d')
       }
