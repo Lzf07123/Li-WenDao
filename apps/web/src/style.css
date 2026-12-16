@@ -191,10 +191,10 @@ footer button {
 .menu {
   position: absolute;
   left: 22.5%;
-  top: 49%;
+  top: 47%;
   transform: translate(-50%, -50%);
   width: 20em;
-  font-size: min(1.34vw, 2.41vh, 24px);
+  font-size: min(1.34vw, 2.2dvh, 24px);
   text-align: center;
 }
 .logo {
@@ -284,7 +284,51 @@ h1 em {
   color: var(--gold);
   border: 1px solid #e4c89196;
   border-radius: 4px;
-  margin-bottom: 0.95em;
+  margin-bottom: 0.55em;
+}
+.modes,
+.seed {
+  display: flex;
+  width: 100%;
+  background: #041c26de;
+  border: 1px solid #d9bf8577;
+  border-radius: 4px;
+  margin-bottom: 0.75em;
+}
+.modes button {
+  flex: 1;
+  min-height: 2.55em;
+  color: var(--soft);
+}
+.modes button[aria-pressed='true'] {
+  background: linear-gradient(#27555a, #123a40);
+  box-shadow: inset 0 0 0 1px var(--gold);
+  color: var(--gold);
+}
+.modes small {
+  font: 0.74em var(--sans);
+}
+.seed {
+  align-items: center;
+  margin-top: -0.35em;
+  gap: 1em;
+  padding: 0.5em 1em;
+  color: var(--gold);
+  font: 0.84em var(--sans);
+}
+.seed input {
+  flex: 1;
+  text-align: right;
+  color: var(--ivory);
+}
+.seed input::placeholder {
+  color: var(--soft);
+}
+.seed:focus-within {
+  border-color: var(--gold);
+}
+.journey {
+  user-select: text;
 }
 .school span {
   margin-left: auto;
@@ -779,7 +823,7 @@ input {
   }
   .menu {
     left: 24%;
-    font-size: min(1.7vw, 2.5vh);
+    font-size: min(1.7vw, 2.2dvh);
   }
 }
 @media (max-aspect-ratio: 1/1) {
@@ -876,10 +920,15 @@ input {
     gap: 6px;
   }
 }
+@media (max-height: 680px) and (orientation: landscape) {
+  footer {
+    bottom: 6px;
+  }
+}
 @media (max-height: 540px) and (orientation: landscape) {
   .menu {
-    font-size: min(1.65vw, 2.85dvh);
-    top: 47%;
+    font-size: min(1.65vw, 2.46dvh);
+    top: 46%;
     left: 24%;
   }
   .logo {
@@ -891,9 +940,6 @@ input {
   }
   .links {
     margin-top: 0.5em;
-  }
-  footer {
-    bottom: 6px;
   }
   .tools {
     top: 10px;
@@ -933,8 +979,8 @@ input {
 }
 @media (max-width: 540px) and (max-height: 580px) and (orientation: portrait) {
   .menu {
-    font-size: min(4.2vw, 2.6dvh);
-    padding-bottom: 12dvh;
+    font-size: min(4.2vw, 2.42dvh);
+    padding: 7dvh 0 max(12dvh, 70px);
   }
   .scene {
     background-position: 70% top;

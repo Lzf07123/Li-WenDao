@@ -1,5 +1,14 @@
 import Phaser from 'phaser'
-import { isReaction, MID, reactions, SIZE, tints } from '../../../packages/game-config'
+import {
+  isReaction,
+  MID,
+  reactions,
+  seals,
+  SEAL_RADIUS,
+  SEAL_SECONDS,
+  SIZE,
+  tints
+} from '../../../packages/game-config'
 import type { Body, Frame, Pt, Unit, Effect } from '../../../packages/protocol'
 import type { LocalInput } from './commands'
 import { Movement } from './movement'
@@ -304,6 +313,19 @@ export function mount(parent: HTMLElement, source: Paint) {
       c.scale(camera.zoom, camera.zoom)
       c.translate(-camera.midPoint.x, -camera.midPoint.y)
       c.textAlign = 'center'
+      const trial = f.realm?.trial
+      if (trial && trial.held < SEAL_SECONDS) {
+        for (const [i, seal] of seals.entries()) {
+          const color = trial.occupied[i] ? '#74f9db' : '#ffdc86'
+          point(c, seal, SEAL_RADIUS, color + '26')
+          ring(c, seal, SEAL_RADIUS, color, source.motion() ? t * 0.25 : 0)
+          c.beginPath()
+          c.arc(seal.x, seal.y, SEAL_RADIUS + 5, -TAU / 4, TAU * (trial.held / SEAL_SECONDS - 0.25))
+          c.strokeStyle = '#9cffdd'
+          c.lineWidth = 5
+          c.stroke()
+        }
+      }
       for (const z of f.zones) {
         if (z.from) line(c, z.from, z, '#ff342775', z.r * 2)
         point(c, z, z.r, '#ff252557')
@@ -410,6 +432,8 @@ export function mount(parent: HTMLElement, source: Paint) {
         c.restore()
       }
       for (const e of f.enemies) if (e.kind === 4) marker(e, '蛟王', '#ffab6f')
+      if (trial && trial.held < SEAL_SECONDS)
+        for (const [i, seal] of seals.entries()) if (!trial.occupied[i]) marker(seal, '阵眼', '#ffdc86')
       for (const p of f.players) if (!p.hp && p.online) marker(p, '救援', tints[p.slot])
       if (source.motion())
         for (let i = 1; i <= 54; i++) {

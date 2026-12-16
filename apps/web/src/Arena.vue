@@ -7,7 +7,10 @@ import {
   arts,
   evolutions,
   label,
+  NODE_SECONDS,
   recipes,
+  realmNodes,
+  SEAL_SECONDS,
   sects,
   stages,
   tints,
@@ -18,15 +21,26 @@ import {
 import { frame, me, self, send, move, toast } from './session'
 import { direction, dragStick, stickRadius } from './controls'
 import { InputStream } from './commands'
+import RouteBallot from './RouteBallot.vue'
 const props = defineProps<{ detail: boolean; motion: boolean; covered: boolean }>()
 defineEmits<{ exit: [] }>()
 const field = ref<HTMLElement>()
 const hide = ref(false),
   loading = ref(true)
 const time = computed(() => Math.floor(frame.value?.time || 0))
+const realm = computed(() => frame.value?.realm)
+const voting = computed(() => !!realm.value?.ballot)
+const trial = computed(() => realm.value?.trial)
+const trialGoal = computed(() => {
+  const t = trial.value
+  if (!t) return ''
+  if (t.held >= SEAL_SECONDS) return '阵眼已点亮 · 抵御余下妖潮'
+  const goal = t.required === 1 ? '守任一阵眼' : '分守两处阵眼'
+  return goal + ' · ' + t.held.toFixed(1) + ' / ' + SEAL_SECONDS + ' 秒'
+})
 const boss = computed(() => frame.value?.enemies.find((e) => e.kind === 4))
 const friends = computed(() => frame.value?.players.filter((p) => p.id !== self.value && p.online) ?? [])
-const available = computed(() => me.value?.hp && frame.value?.options.length)
+const available = computed(() => !voting.value && me.value?.hp && frame.value?.options.length)
 const cards = computed(() => available.value && !hide.value && !props.covered)
 const known = computed(() => keys.filter((k) => me.value?.skills[k]))
 function comboNames(art: Art) {
@@ -37,7 +51,9 @@ function comboNames(art: Art) {
     )
     .map((r) => r.name)
 }
-const stage = computed(() => stages[Math.min(4, Math.floor(time.value / 60))])
+const stage = computed(() =>
+  realm.value ? '第' + realm.value.floor + '层' : stages[Math.min(4, Math.floor(time.value / 60))]
+)
 let picked = -1
 watch(
   () => frame.value?.ticket,
@@ -62,7 +78,7 @@ let pointer = -1,
   finished = false
 function update(dragging = false) {
   clearTimeout(timer)
-  if (!frame.value) return
+  if (!frame.value || voting.value) return
   const { packet, reliable, delay } = inputs.poll(input(), performance.now(), dragging)
   if (packet) move(packet, !!reliable)
   if (delay !== undefined && !finished) timer = window.setTimeout(() => update(dragging), delay)
@@ -79,7 +95,7 @@ watch(
   { immediate: true, flush: 'sync' }
 )
 function key(e: KeyboardEvent) {
-  if (e.repeat || props.covered) return
+  if (e.repeat || props.covered || voting.value) return
   if (/^Digit[123]$/.test(e.code) && e.type === 'keydown') {
     const k = frame.value?.options[Number(e.key) - 1]
     if (k) choose(k)
@@ -114,7 +130,7 @@ function clear() {
   down.clear()
   end()
 }
-watch(() => props.covered, clear)
+watch([() => props.covered, voting], clear, { flush: 'sync' })
 onMounted(async () => {
   window.addEventListener('blur', clear)
   window.addEventListener('keydown', key)
@@ -147,6 +163,7 @@ onBeforeUnmount(() => {
   <section class="arena">
     <div ref="field" class="field"></div>
     <div
+      v-show="!voting"
       class="pad"
       @pointerdown="start"
       @pointermove="drag"
@@ -165,7 +182,8 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="loading" class="load">正在进入青云竹海…</div>
     <button class="disc exit" aria-label="退出秘境" @click="$emit('exit')"><LogOut /></button>
-    <template v-if="me && frame">
+    <RouteBallot v-if="realm?.ballot" :realm="realm" />
+    <template v-else-if="me && frame">
       <div class="hud">
         <div class="vitals">
           <div class="avatar" :class="'a' + me.slot"></div>
@@ -191,18 +209,25 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="timer">
-        <span>青云竹海</span><strong>{{ clock(DURATION - time) }}</strong
+        <span>{{ realm?.node ? realmNodes[realm.node] : '青云竹海' }}</span>
+        <strong>{{ clock(realm?.remaining ?? DURATION - time) }}</strong
         ><span><Swords :size="15" />{{ me.kills }}</span>
       </div>
       <div class="boss" v-if="boss">
         青鳞蛟王 · {{ Math.ceil((boss.hp / boss.max) * 100) }}%
         <div class="meter health"><i :style="{ width: (boss.hp / boss.max) * 100 + '%' }" /></div>
       </div>
+      <div v-else-if="realm?.node" class="objective">
+        <template v-if="realm.bonus && realm.remaining > NODE_SECONDS - 6">{{ realm.bonus }}</template>
+        <template v-else
+          >{{ realm.step }}/4 · {{ realmNodes[realm.node] }} · {{ trialGoal || '抵御妖潮' }}</template
+        >
+      </div>
       <div class="notice" v-if="!me.hp">
         倒地 · 等待道友救援 {{ me.rescue > 0 ? Math.ceil(3 - me.rescue) + ' 秒' : '' }}
       </div>
-      <div class="notice" v-else-if="time >= 240 && time < 244">天劫降临 · 斩灭青鳞蛟王</div>
-      <div class="notice" v-else-if="time < 7 && !cards">
+      <div class="notice" v-else-if="!realm && time >= 240 && time < 244">天劫降临 · 斩灭青鳞蛟王</div>
+      <div class="notice" v-else-if="!realm && time < 7 && !cards">
         <Compass /> <span class="kb">WASD / 方向键移动</span><span class="touch">拖动屏幕移动</span> ·
         {{ sects[me.sect].style }} · 拾取灵气
       </div>
@@ -271,6 +296,7 @@ onBeforeUnmount(() => {
 .exit {
   position: absolute;
   right: 120px;
+  z-index: 1;
 }
 .playing .disc {
   width: 42px;
@@ -413,6 +439,19 @@ onBeforeUnmount(() => {
 .boss .health {
   height: 9px;
   width: 100%;
+}
+.objective {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  background: #021924db;
+  border: 1px solid #ceb37b99;
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--gold);
+  white-space: nowrap;
 }
 .notice {
   top: auto;
@@ -635,6 +674,11 @@ button.upgrade {
   }
 }
 @media (max-width: 800px), (max-height: 540px) {
+  .objective {
+    top: 48px;
+    font-size: 11px;
+    padding: 4px 7px;
+  }
   .playing .tools,
   .exit {
     top: 10px;
@@ -702,6 +746,10 @@ button.upgrade {
   }
 }
 @media (max-width: 620px) and (orientation: portrait) {
+  .objective {
+    top: 138px;
+    font-size: 12px;
+  }
   .timer {
     left: unset;
     right: 9px;
