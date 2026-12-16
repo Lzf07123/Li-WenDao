@@ -9,18 +9,208 @@ import {
   active,
   markSeconds,
   MID,
+  NODE_SECONDS,
   MIRE_SECONDS,
   MIRE_SPEED,
   mobs,
   RATE,
   REACTION_CAP,
   reactionKeys,
+  realmNodes,
+  seals,
+  SEAL_SECONDS,
+  VOTE_SECONDS,
+  type Branch,
   sects,
   relics,
   type Sect,
   type Relic
 } from '../packages/game-config'
 import { Battle, offer } from '../packages/game-core'
+
+describe('三层秘境', () => {
+  const expedition = (n = 1, seed = 2026) => new Battle('journey', members(n), undefined, seed)
+  function vote(g: Battle, slot: number, choice: Branch) {
+    return g.vote(g.heroes[slot], { battle: g.id, round: g.realm!.round, choice })
+  }
+  function enter(g: Battle, choice: Branch) {
+    for (const p of g.heroes) expect(vote(g, p.slot, choice)).toBe(true)
+    g.step()
+    expect(g.realm!.node).toBe(choice)
+  }
+  function expire(g: Battle) {
+    g.ticks = g.realm!.deadline - 1
+    g.step()
+  }
+
+  it('每层六类岔路各一次，同种子不受战斗随机数和投票用时影响', () => {
+    const a = expedition()
+    const b = new Battle('other', members(4), () => 0.8, 2026)
+    const expected = Object.keys(realmNodes)
+      .filter((k) => k !== 'guardian')
+      .sort()
+    expect(a.realm!.plan).not.toEqual(expedition(1, 1).realm!.plan)
+    for (let floor = 1; floor <= 3; floor++) {
+      expect(a.realm!.floor).toBe(floor)
+      expect(a.realm!.plan.forks.flat().sort()).toEqual(expected)
+      expect(a.realm!.plan).toEqual(b.realm!.plan)
+      for (const g of [a, b]) {
+        for (let step = 1; step <= 3; step++) {
+          const r = g.realm!
+          if (g === a) g.step()
+          enter(g, r.choices.find((k) => k !== 'trial')!)
+          expect(r.deadline).toBe(g.ticks + NODE_SECONDS * RATE)
+          expire(g)
+        }
+        expect(g.realm!.node).toBe('guardian')
+        g.step()
+        const boss = g.enemies.find((e) => e.kind === 4)!
+        expect(boss.max).toBeGreaterThan(0)
+        boss.hp = 0
+        g.step()
+        if (floor !== 3) {
+          expect(g.result).toBeUndefined()
+          expect(g.realm!.node).toBeUndefined()
+          expect(g.enemies).toHaveLength(0)
+        }
+      }
+    }
+    expect(a.result?.won).toBe(true)
+    expect(a.result?.realm?.path).toHaveLength(12)
+    expect(a.result?.realm).toEqual(b.result?.realm)
+  })
+
+  it('仅接受本局本轮候选，平票由当前房主裁定，多数票优先', () => {
+    const g = expedition(4)
+    const p = g.heroes[0]
+    const request = { battle: g.id, round: 1, choice: 'trial' } as const
+    expect(g.vote(p, { ...request, battle: 'old' })).toBe(false)
+    expect(g.vote(p, { ...request, round: 2 })).toBe(false)
+    expect(vote(g, 0, 'elite')).toBe(false)
+    expect(g.vote(p, request)).toBe(true)
+    expect(vote(g, 0, 'merchant')).toBe(false)
+    vote(g, 1, 'trial')
+    vote(g, 2, 'merchant')
+    g.step()
+    const snapshot = g.shared().realm!
+    expect(snapshot.ballot?.votes).toEqual({ 0: 'trial', 1: 'trial', 2: 'merchant' })
+    expect(g.input(p, { x: 1, y: 0 })).toBe(false)
+    vote(g, 3, 'merchant')
+    g.step('3')
+    expect(g.realm!.node).toBe('merchant')
+    expect(snapshot.ballot?.votes).not.toHaveProperty('3')
+    expect(g.vote(p, request)).toBe(false)
+    expect(g.realm!.stones).toBe(0)
+    expect(g.heroes.every((h) => h.pending === 1)).toBe(true)
+    expire(g)
+    expect(g.vote(p, request)).toBe(false)
+    expect(g.realm!.step).toBe(2)
+    for (const i of [0, 1, 2]) vote(g, i, 'elite')
+    vote(g, 3, 'rest')
+    g.step('3')
+    expect(g.realm!.node).toBe('elite')
+    g.step()
+    expect(g.enemies.some((e) => e.kind === 3)).toBe(true)
+    expire(g)
+    expect(g.realm!.stones).toBe(2)
+  })
+
+  it('掉线者不占票，未投票在第十五秒自动选路，战斗计时独立', () => {
+    const g = expedition(2)
+    vote(g, 1, 'trial')
+    g.heroes[1].online = false
+    vote(g, 0, 'merchant')
+    g.step()
+    expect(g.realm!.node).toBe('merchant')
+    const idle = expedition()
+    idle.ticks = VOTE_SECONDS * RATE - 2
+    idle.step()
+    expect(idle.realm!.node).toBeUndefined()
+    idle.step()
+    expect(idle.realm!.node).toBe(idle.realm!.choices[0])
+    expect(idle.shared().realm?.remaining).toBe(NODE_SECONDS)
+  })
+
+  it('多人必须分守，离阵中断，剩一名在线存活者时可单守任意阵眼', () => {
+    const g = expedition(2)
+    enter(g, 'trial')
+    const [a, b] = g.heroes
+    Object.assign(a, seals[0])
+    Object.assign(b, seals[0])
+    g.step()
+    expect(g.shared().realm?.trial).toEqual({ required: 2, occupied: [true, false], held: 0 })
+    Object.assign(b, seals[1])
+    g.step()
+    expect(g.shared().realm?.trial?.held).toBe(1 / RATE)
+    a.x = MID
+    g.step()
+    expect(g.shared().realm?.trial?.held).toBe(0)
+    a.online = false
+    for (let i = 0; i < SEAL_SECONDS * RATE - 1; i++) g.step()
+    expect(g.realm!.sealed).toBe(false)
+    const before = b.pending
+    g.step()
+    expect(g.realm!.sealed).toBe(true)
+    expect(b.pending).toBe(before + 1)
+    a.online = true
+    g.step()
+    expect(b.pending).toBe(before + 1)
+    expire(g)
+    expect(g.result).toBeUndefined()
+  })
+
+  it('试炼未完成或守关超时分别失败，结算不会重复推进', () => {
+    const g = expedition()
+    enter(g, 'trial')
+    expire(g)
+    expect(g.result).toMatchObject({ won: false, reason: '未能同时点亮阵眼', realm: { path: ['trial'] } })
+    const other = expedition()
+    for (const k of ['merchant', 'rest', 'normal'] as const) {
+      enter(other, k)
+      expire(other)
+    }
+    expire(other)
+    expect(other.result).toMatchObject({ won: false, reason: '守关时限已至' })
+    const tick = other.ticks
+    other.step()
+    expect(other.ticks).toBe(tick)
+  })
+
+  it('休整能救起倒地队友，奇遇和商人只在进入时发放一次', () => {
+    const g = expedition(2)
+    enter(g, 'merchant')
+    expire(g)
+    const [a, b] = g.heroes
+    a.hp = 0
+    b.hp = 1
+    enter(g, 'rest')
+    expect(g.heroes.every((p) => p.hp === p.max)).toBe(true)
+    expire(g)
+    const pending = a.pending
+    enter(g, 'encounter')
+    g.step()
+    expect(a.pending).toBe(pending + 1)
+    expect(g.realm!.bonus).toMatch(/金钟|灵泉/)
+  })
+
+  it.each([1, 4])(
+    '%i 人固定种子实战连续通过三层，保留功法与整局统计',
+    (n) => {
+      const team = n === 1 ? members(1) : mixedParty()
+      const result = playToEnd(new Battle('full', team, undefined, 2026))
+      expect(result.won).toBe(true)
+      expect(result.seconds).toBeGreaterThanOrEqual(15 * 60)
+      expect(result.seconds).toBeLessThanOrEqual(21 * 60)
+      expect(result.realm?.path.filter((k) => k === 'guardian')).toHaveLength(3)
+      expect(result.realm?.path.filter((k) => k === 'trial')).toHaveLength(3)
+      for (const p of result.team) {
+        expect(p.lv).toBeGreaterThan(30)
+        expect(active.filter((k) => p.skills[k])).toHaveLength(4)
+      }
+    },
+    20000
+  )
+})
 
 describe('authoritative simulation', () => {
   it('normalizes diagonal movement, rejects invalid numbers and enforces map edges', () => {

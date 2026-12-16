@@ -1,4 +1,4 @@
-export const RULESET_VERSION = '0.7.0-dev'
+export const RULESET_VERSION = '0.8.0-dev'
 export const SIZE = 1920,
   EDGE = 128,
   MID = SIZE / 2
@@ -7,6 +7,27 @@ export const RATE = 30,
   GRACE = 30,
   BLOOM_RANGE = 245
 export const stages = ['炼气', '筑基', '金丹', '元婴', '渡劫']
+export const realmFloors = ['竹海初境', '流云深处', '蛟龙潭']
+export const VOTE_SECONDS = 15,
+  NODE_SECONDS = 100,
+  GUARDIAN_SECONDS = 75,
+  SEAL_SECONDS = 3,
+  SEAL_RADIUS = 62
+export const seals = [-140, 140].map((offset) => ({ x: MID + offset, y: MID }))
+export const realmNodes = {
+  normal: '普通',
+  elite: '精英',
+  merchant: '商人',
+  encounter: '奇遇',
+  rest: '休整',
+  trial: '试炼',
+  guardian: '守关'
+} as const
+export type RealmNode = keyof typeof realmNodes
+export type Branch = Exclude<RealmNode, 'guardian'>
+export type GameMode = 'quick' | 'realm'
+export const isSeed = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff
 export const tints = ['#74f9db', '#ffd277', '#b1b2ff', '#ffa5b4']
 export const arts = {
   sword: ['御剑诀', '飞剑自动追击附近妖兽，提升剑伤与剑数。', '剑', '#83edea'],

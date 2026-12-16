@@ -1,5 +1,5 @@
 import { Battle } from '../packages/game-core'
-import { defaultLoadout, DURATION, RATE, type Art } from '../packages/game-config'
+import { defaultLoadout, DURATION, RATE, seals, type Art } from '../packages/game-config'
 import type { Member } from '../packages/protocol'
 export function random(seed = 1) {
   return () => {
@@ -28,17 +28,25 @@ export function mixedParty() {
 }
 
 export function playToEnd(g: Battle, prefer?: Art) {
-  for (let i = 0; i < DURATION * RATE && !g.result; i++) {
+  const limit = g.realm ? 30 * 60 : DURATION
+  for (let i = 0; i < limit * RATE && !g.result; i++) {
     const boss = g.enemies.find((e) => e.kind === 4)
     const downed = g.heroes.find((p) => !p.hp)
+    const r = g.realm
     for (const p of g.heroes) {
+      if (r && !r.node) {
+        const choice = r.choices.includes('trial') ? 'trial' : r.choices[0]
+        g.vote(p, { battle: g.id, round: r.round, choice })
+        continue
+      }
       if (!p.hp) continue
       if (p.options.length) {
         const art = prefer && p.options.includes(prefer) ? prefer : p.options[0]
         g.select(p, art, p.ticket)
       }
       const a = g.time * 0.49 + (p.slot * Math.PI) / 2
-      const target = downed ?? (boss && Math.hypot(p.x - boss.x, p.y - boss.y) > 170 ? boss : null)
+      const seal = r?.node === 'trial' && !r.sealed ? seals[p.slot % 2] : null
+      const target = seal ?? downed ?? (boss && Math.hypot(p.x - boss.x, p.y - boss.y) > 170 ? boss : null)
       g.input(p, target ? { x: target.x - p.x, y: target.y - p.y } : { x: Math.cos(a), y: Math.sin(a) })
     }
     g.step()

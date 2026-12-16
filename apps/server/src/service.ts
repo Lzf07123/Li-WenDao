@@ -6,6 +6,7 @@ import {
   defaultSect,
   GRACE,
   isRelic,
+  isSeed,
   isSect,
   RATE,
   relics,
@@ -98,8 +99,9 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   })
 
   function broadcast(s: Session) {
-    const { code, host, phase, members } = s
-    for (const m of members) clients.get(m.id)?.peer?.emit('room:state', { code, host, phase, members })
+    const { code, host, phase, members, mode, seed } = s
+    for (const m of members)
+      clients.get(m.id)?.peer?.emit('room:state', { code, host, phase, members, mode, seed })
   }
   function ensureHost(s: Session) {
     const host =
@@ -115,6 +117,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     c.snapshot = undefined
     const p = s.game?.heroes.find((h) => h.id === id)
     if (p) {
+      s.game?.realm?.disconnect(id)
       p.online = false
       p.departed = true
     }
@@ -124,17 +127,22 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     else broadcast(s)
     c.peer?.emit('room:state', null)
   }
-  function start(s: Session) {
-    s.phase = 'play'
-    s.game = new Battle(randomUUID(), s.members)
-    for (const p of s.game.heroes) {
-      s.game.resetInput(p, ++nextStream)
+  function resetPartyInputs(game: Battle) {
+    for (const p of game.heroes) {
+      if (p.departed) continue
+      game.resetInput(p, ++nextStream)
       const c = clients.get(p.id)!
       c.lastInput = undefined
       c.snapshot = undefined
     }
+  }
+  function start(s: Session) {
+    s.phase = 'play'
+    const seed = s.mode === 'realm' ? (s.seed ?? randomInt(0x100000000)) : undefined
+    s.game = new Battle(randomUUID(), s.members, undefined, seed)
+    resetPartyInputs(s.game)
     app.log.info(
-      { battleId: s.game.id, version: RULESET_VERSION, players: s.members.length },
+      { battleId: s.game.id, version: RULESET_VERSION, players: s.members.length, mode: s.mode, seed },
       'battle started'
     )
     broadcast(s)
@@ -145,6 +153,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     if (!value) m.ready = false
     const hero = s.game?.heroes.find((h) => h.id === id)
     if (hero && s.game) {
+      if (!value) s.game.realm?.disconnect(id)
       hero.online = value
       s.game.resetInput(hero, ++nextStream)
       clients.get(id)!.lastInput = undefined
@@ -264,12 +273,15 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     sock.on('room:create', (req, ack) => {
       const name = cleanName(req?.name)
       if (!name || c.room || binding) return ack('请先输入道号并退出已有房间')
+      const { mode = 'quick', seed } = req
+      if (mode !== 'quick' && mode !== 'realm') return ack('请选择有效模式')
+      if (seed !== undefined && (mode !== 'realm' || !isSeed(seed))) return ack('秘境种子无效')
       const choice = loadout(req, sock.data.profile)
       if (typeof choice === 'string') return ack(choice)
       let code: string
       do code = String(randomInt(100000, 1000000))
       while (rooms.has(code))
-      const s: Session = { code, phase: 'lobby', host: id, members: [] }
+      const s: Session = { code, phase: 'lobby', host: id, members: [], mode, seed }
       rooms.set(code, s)
       attach(c, id, s, name, choice)
       if (req.solo === true) start(s)
@@ -331,6 +343,12 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       ack()
     })
     sock.on('player:input', receiveInput)
+    sock.on('route:vote', (req, ack) => {
+      const game = c.room?.game
+      const p = game?.heroes.find((h) => h.id === id)
+      if (!game || !p || !game.vote(p, req)) return ack('投票已结束、已投票或路线无效')
+      ack()
+    })
     sock.on('skill:choose', (req, ack) => {
       const game = c.room?.game,
         p = game?.heroes.find((h) => h.id === id)
@@ -387,7 +405,10 @@ export function service(store: Store, graceMs = GRACE * 1000) {
           c.snapshot = undefined
         }
       }
-      g.step()
+      const previous = g.realm?.node
+      g.step(s.host)
+      // 换场后旧方向和长轮询缓存都应失效，防止投票结束时继续移动。
+      if (previous && !g.realm?.node) resetPartyInputs(g)
       if (g.result) {
         s.phase = 'end'
         const result = g.result

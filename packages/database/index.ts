@@ -1,12 +1,12 @@
 import { PrismaClient } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { defaultLoadout, earnedAchievements, type PersonalBest } from '../game-config'
-import type { Profile, Result, Stats } from '../protocol'
+import type { Journey, Profile, Result, Stats } from '../protocol'
 
-function readStats(row: unknown): Stats {
+function readStats(row: unknown) {
   // 旧战绩读取时补齐新字段，保留原始 JSON。
-  const p = row as Stats
-  return {
+  const { realm, ...p } = row as Stats & { realm?: Journey }
+  const player: Stats = {
     ...p,
     sect: p.sect ?? defaultLoadout.sect,
     relic: p.relic ?? null,
@@ -14,6 +14,7 @@ function readStats(row: unknown): Stats {
     reactions: p.reactions ?? [],
     skills: { ...p.skills, bloom: p.skills.bloom ?? 0 }
   }
+  return { player, realm }
 }
 
 export function database(url: string) {
@@ -50,7 +51,7 @@ export function database(url: string) {
     },
     async save(r: Result) {
       await client.$transaction(async (tx) => {
-        const { team, at, ...battle } = r
+        const { team, at, realm, ...battle } = r
         const inserted = await tx.battle.createMany({
           data: { ...battle, at: new Date(at) },
           skipDuplicates: true
@@ -63,7 +64,11 @@ export function database(url: string) {
             update: { name: p.name }
           })
         await tx.record.createMany({
-          data: team.map((p) => ({ battleId: r.id, playerId: p.id, stats: { ...p } }))
+          data: team.map((p) => ({
+            battleId: r.id,
+            playerId: p.id,
+            stats: { ...p, ...(realm && { realm }) }
+          }))
         })
       })
     },
@@ -74,11 +79,16 @@ export function database(url: string) {
         orderBy: { at: 'desc' },
         take: 20
       })
-      return rows.map(({ records, at, ...r }) => ({
-        ...r,
-        at: at.toISOString(),
-        team: records.map((o) => readStats(o.stats)).sort((a, b) => a.slot - b.slot)
-      }))
+      return rows.map(({ records, at, ...r }) => {
+        const entries = records.map((o) => readStats(o.stats))
+        const realm = entries[0]?.realm
+        return {
+          ...r,
+          at: at.toISOString(),
+          ...(realm && { realm }),
+          team: entries.map((o) => o.player).sort((a, b) => a.slot - b.slot)
+        }
+      })
     },
     close: () => client.$disconnect()
   }
