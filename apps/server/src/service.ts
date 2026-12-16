@@ -12,7 +12,7 @@ import {
   RULESET_VERSION,
   type Loadout
 } from '../../../packages/game-config'
-import type { Notices, Profile, Reply, Requests, Result, Room } from '../../../packages/protocol'
+import type { Frame, Notices, Profile, Reply, Requests, Result, Room } from '../../../packages/protocol'
 
 interface Store {
   ping(): Promise<void>
@@ -25,7 +25,7 @@ interface Store {
 type Identity = { id: string; profile: Profile }
 type Peer = Socket<Requests, Notices, {}, Identity>
 type Session = Room & { game?: Battle }
-type Client = { peer?: Peer; room?: Session; timer?: NodeJS.Timeout; lastInput?: number }
+type Client = { peer?: Peer; room?: Session; timer?: NodeJS.Timeout; lastInput?: number; snapshot?: Frame }
 const validKey = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{48}$/.test(v)
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 const accountHash = (key: string) => digest('account:' + key)
@@ -50,6 +50,13 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   })
   const io = new Server<Requests, Notices, {}, Identity>(app.server, {
     maxHttpBufferSize: 2048,
+    // 怪物密集时快照高度重复。每包独立快速压缩，小包跳过，旧客户端可不协商此扩展。
+    perMessageDeflate: {
+      threshold: 2048,
+      serverNoContextTakeover: true,
+      clientNoContextTakeover: true,
+      zlibDeflateOptions: { level: 1 }
+    },
     pingInterval: 5000,
     pingTimeout: 6000
   })
@@ -85,6 +92,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     const s = c.room
     if (!s) return
     c.room = undefined
+    c.snapshot = undefined
     const p = s.game?.heroes.find((h) => h.id === id)
     if (p) {
       p.online = false
@@ -101,7 +109,9 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     s.game = new Battle(randomUUID(), s.members)
     for (const p of s.game.heroes) {
       s.game.resetInput(p, ++nextStream)
-      clients.get(p.id)!.lastInput = undefined
+      const c = clients.get(p.id)!
+      c.lastInput = undefined
+      c.snapshot = undefined
     }
     app.log.info(
       { battleId: s.game.id, version: RULESET_VERSION, players: s.members.length },
@@ -159,6 +169,24 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     clients.set(id, c)
     clearTimeout(c.timer)
     c.peer = sock
+    const transport = sock.conn.transport
+    if (transport.name === 'polling') {
+      // 新 GET 可写时，在 Engine.IO 刷出心跳或回调前附带最新快照，避免再空等一次往返。
+      const flush = () => {
+        const frame = c.snapshot
+        c.snapshot = undefined
+        if (frame && c.room?.phase === 'play') sock.volatile.emit('game:snapshot', frame)
+      }
+      const clear = () => {
+        transport.off('ready', flush)
+        sock.conn.off('upgrade', clear)
+        sock.off('disconnect', clear)
+        c.snapshot = undefined
+      }
+      transport.prependListener('ready', flush)
+      sock.conn.once('upgrade', clear)
+      sock.once('disconnect', clear)
+    }
     sock.emit('welcome', id)
     sock.emit('profile', sock.data.profile)
     if (c.room) {
@@ -327,6 +355,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
           // 换流后，断流期间积压的移动包不能重新启动角色。
           g.resetInput(p, ++nextStream)
           c.lastInput = undefined
+          c.snapshot = undefined
         }
       }
       g.step()
@@ -354,9 +383,18 @@ export function service(store: Store, graceMs = GRACE * 1000) {
         for (const m of s.members) clients.get(m.id)?.peer?.emit('game:result', result)
       } else if (g.ticks % 2 === 0) {
         const shared = g.shared()
-        for (const p of g.heroes)
-          if (p.online && !p.departed)
-            clients.get(p.id)?.peer?.volatile.emit('game:snapshot', g.frame(p, shared))
+        for (const p of g.heroes) {
+          if (!p.online || p.departed) continue
+          const c = clients.get(p.id)
+          if (!c?.peer) continue
+          const transport = c.peer.conn.transport
+          if (transport.writable) c.peer.volatile.emit('game:snapshot', g.frame(p, shared))
+          else if (transport.name === 'polling') {
+            // 等待下一次 GET 时，下一逻辑步可能向原数组追加预警和候选项。
+            const frame = g.frame(p, shared)
+            c.snapshot = { ...frame, zones: frame.zones.slice(), options: frame.options.slice() }
+          }
+        }
       }
     }
   }

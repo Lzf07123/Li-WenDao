@@ -1,11 +1,12 @@
-import { EDGE, RATE, SIZE, pace } from '../../../packages/game-config'
-import type { Body, Frame, Pt } from '../../../packages/protocol'
+import { EDGE, RATE, SIZE, mobs, pace } from '../../../packages/game-config'
+import type { Body, Frame, Pt, Unit } from '../../../packages/protocol'
 import type { LocalInput } from './commands'
 
 const interval = (2 * 1000) / RATE // 每两次逻辑更新发送一次快照，单位为毫秒
 const predictionLimit = 2.5 * interval // 漏一包后再容许一个逻辑步的抖动
-const maxGapTicks = 8
-const confirmedLimit = (maxGapTicks * 1000) / RATE
+const confirmedLimit = 4 * interval
+const maxGapTicks = 12 // 400 ms，与服务端输入超时一致
+const maxGap = (maxGapTicks * 1000) / RATE
 const renderDelay = 1.25 * interval
 type Step = Pt & { from: number; to: number } // 这一段的速度，单位为像素/毫秒
 const clamp = (x: number) => Math.max(EDGE, Math.min(SIZE - EDGE, x))
@@ -20,11 +21,12 @@ function replay(
   commands: NonNullable<LocalInput['commands']>,
   simulated: number,
   until: number,
+  snapshotAt: number,
   speed: number
 ) {
   // 旧方向可能因上行抖动多走了一步。保留未确认的转向，只补算快照尚未覆盖的时间。
   const through = commands[0].at + simulated
-  const start = Math.max(through, until - confirmedLimit)
+  const start = Math.max(through, snapshotAt - maxGap)
   let target: Pt = me
   for (let i = 0; i < commands.length; i++) {
     const from = Math.max(start, commands[i].at)
@@ -61,7 +63,7 @@ function reconcile(from: Pt, p: Pt, target: Pt, tolerance: number, elapsed: numb
 
 export class Movement {
   local?: Pt
-  blend = 1
+  private blend = 1
   private anchor?: Pt
   private id?: string
   private stream?: number
@@ -71,13 +73,15 @@ export class Movement {
   private renderedAt = 0
   private elapsed = 0
   private renderAge = 0
+  private horizon = predictionLimit
   private steps: Step[] = []
   private lastDir: Pt = { x: 0, y: 0 }
   private steeringUntil = 0
   private stopped?: Pt
   private settling = false
-  private previous?: Body[]
-  private players?: Body[]
+  private previous?: Frame
+  private latest?: Frame
+  private enemies = new Map<number, Unit>()
   private span = 0
 
   private clearPrediction() {
@@ -88,30 +92,36 @@ export class Movement {
     this.anchor = this.local
   }
 
+  private moving(p: Pt, prev: Pt, shown: Pt, speed: number) {
+    const late = Math.min(this.renderAge, this.horizon) - renderDelay
+    const target = late > 0 ? advance(p, { x: p.x - prev.x, y: p.y - prev.y }, late / this.span) : p
+    // 丢包后分帧追上，避免一帧跳到新位置。
+    const distance = Math.hypot(target.x - shown.x, target.y - shown.y)
+    const limit = (speed * this.elapsed * 1.25) / 1000
+    const blend = distance * this.blend > limit ? limit / distance : this.blend
+    return { x: target.x, y: target.y, blend, resting: false }
+  }
+
+  enemy(p: Unit, shown: Pt) {
+    const prev = this.enemies.get(p.id)
+    const speed = mobs[p.kind].speed
+    // 怪物坐标取整。首领突进和怪群挤开造成的额外位移不能当作行走速度继续外推。
+    if (prev && Math.hypot(p.x - prev.x, p.y - prev.y) <= (speed * this.span) / 1000 + Math.SQRT2)
+      return this.moving(p, prev, shown, speed)
+    return { x: p.x, y: p.y, blend: this.blend, resting: false }
+  }
+
   teammate(p: Body, shown: Pt = p) {
-    const late = this.renderAge - renderDelay
-    const prev = this.previous?.find((q) => q.id === p.id)
-    let target: Pt = p
+    const prev = this.previous?.players.find((q) => q.id === p.id)
     let blend = this.blend
     let resting = false
     if (p.hp && p.online && prev?.hp && prev.online) {
       resting = p.x === prev.x && p.y === prev.y
-      if (resting) {
-        // 停步包迟到时可能已经外推过头，校正不应导致角色转身。
-        const distance = Math.hypot(p.x - shown.x, p.y - shown.y)
-        blend = stopBlend(distance, pace(p.skills.speed), this.elapsed)
-      } else {
-        if (late > 0) {
-          const k = Math.min(late, predictionLimit - renderDelay) / this.span
-          target = advance(p, { x: p.x - prev.x, y: p.y - prev.y }, k)
-        }
-        // 丢包后队友可能落后多个逻辑步，分帧追上，避免一帧跳到新位置。
-        const distance = Math.hypot(target.x - shown.x, target.y - shown.y)
-        const limit = (pace(p.skills.speed) * this.elapsed * 1.25) / 1000
-        if (distance * blend > limit) blend = limit / distance
-      }
+      if (!resting) return this.moving(p, prev, shown, pace(p.skills.speed))
+      // 停步包迟到时可能已经外推过头，校正不应导致角色转身。
+      blend = stopBlend(Math.hypot(p.x - shown.x, p.y - shown.y), pace(p.skills.speed), this.elapsed)
     }
-    return { x: target.x, y: target.y, blend, resting }
+    return { x: p.x, y: p.y, blend, resting }
   }
 
   update(now: number, frame: Frame, me: Body | undefined, dir: LocalInput) {
@@ -124,37 +134,49 @@ export class Movement {
     const gap = (gapTicks * 1000) / RATE
     // 断流后可能先收到积压的旧包。只有服务器时间也跨过长间隔，才重置本机位置。
     const reset = this.serverTick === undefined || gapTicks < 0 || gapTicks > maxGapTicks
-    const rebuffer = reset || (fresh && (elapsed > confirmedLimit || gapTicks === 0))
+    const silence = now - this.receivedAt
+    const rebuffer =
+      reset || (fresh && (elapsed > confirmedLimit || gapTicks === 0 || silence > maxGap + interval))
     if (changedStream) {
       // 仅上行超时时下行快照仍连续。丢弃旧预测依据，保留已经显示的位置以免镜头倒跳。
       this.clearPrediction()
     }
 
-    // 延迟的快照仍按服务器时间定位，避免到达较晚就把本机时钟往回拨。
+    // 记录最近的收包间隔峰值，留一包余量。链路恢复后每秒收回约一个快照周期。
     if (fresh) {
+      const age = now - this.snapshotAt
+      this.horizon = rebuffer
+        ? predictionLimit
+        : Math.min(maxGap, Math.max(predictionLimit, age + interval, this.horizon - gap / 16))
       const previousDelay = this.receivedAt - this.snapshotAt
-      const delay = rebuffer ? 0 : Math.max(0, Math.min(predictionLimit, now - this.snapshotAt - gap))
-      this.snapshotAt = now - delay
-      // 插值时间足够时保留原来的播放进度，连续两包用尽缓冲后才重新留出时间。
+      const delay = rebuffer ? 0 : Math.max(0, age - gap)
       const sustained = Math.min(previousDelay, delay)
-      const shift = sustained >= renderDelay ? sustained - interval / 4 : 0
-      this.renderAge = Math.min(renderDelay, delay - shift)
-      this.previous = rebuffer ? undefined : this.players
-      this.players = frame.players
+      const shift = sustained > renderDelay + 1e-6 ? sustained - interval / 4 : 0
+      this.snapshotAt = now - delay + shift
+      this.previous = rebuffer ? undefined : this.latest
+      this.latest = frame
+      this.enemies.clear()
+      if (this.previous) for (const e of this.previous.enemies) this.enemies.set(e.id, e)
       this.span = gap
       this.stream = frame.stream
       this.serverTick = tick
       this.receivedAt = now
-    } else this.renderAge += elapsed
+    }
+    // 按模拟时间连续播放。成批到达或延迟持续变化时逐帧调整，不能在收包那一帧倒放。
+    this.renderAge = rebuffer ? 0 : this.renderAge + elapsed - gap
+    const adjustment = now - this.snapshotAt - this.renderAge
+    this.renderAge += Math.max(-elapsed / 4, Math.min(elapsed / 4, adjustment))
     const remaining = renderDelay - this.renderAge
     this.blend = rebuffer || remaining <= 0 ? 1 : elapsed / (elapsed + remaining)
 
     const ack = frame.input
     const commands = dir.commands
+    const matched = commands && ack?.seq !== undefined && commands[0]?.seq === ack.seq
     const confirmedInput = commands
       ? ack?.seq !== undefined && ack.seq === commands.at(-1)?.seq
       : dir.at !== undefined && ack?.at === dir.at
-    const waiting = dir.at !== undefined && !confirmedInput && now - dir.at < predictionLimit
+    const waiting =
+      dir.at !== undefined && !confirmedInput && now - dir.at < (commands ? maxGap : predictionLimit)
     if (!me || !me.hp || !me.online || reset || this.id !== me.id || !this.local || !this.anchor) {
       this.local = me && { x: me.x, y: me.y }
       this.clearPrediction()
@@ -185,7 +207,8 @@ export class Movement {
       // 小于 45° 的连续转向保留一个快照周期的横向校正，急转时立即结束。
       if (cross >= dot) this.steeringUntil = 0
       else if (cross > 0) this.steeringUntil = now + interval
-      const until = Math.min(now, this.receivedAt + (confirmedInput ? confirmedLimit : predictionLimit))
+      const limit = commands?.length ? 2 * predictionLimit : confirmedInput ? confirmedLimit : predictionLimit
+      const until = Math.min(now, this.receivedAt + Math.max(limit, this.horizon))
       // 同一刷新周期的触控回调可能略晚于帧时间戳。只在长帧起步或急转时裁掉按下前的时间。
       const from =
         turn && elapsed > 1000 / RATE && dir.at !== undefined
@@ -205,8 +228,9 @@ export class Movement {
       const p = advance(this.local, vector, speed * dt)
       this.anchor = advance(this.anchor, vector, speed * dt)
       if (commands) {
-        if (fresh && ack?.seq !== undefined && commands[0]?.seq === ack.seq) {
-          this.anchor = replay(me, commands, ((tick - ack.tick) * 1000) / RATE, until, speed)
+        if (fresh && matched) {
+          const simulated = ((tick - ack.tick) * 1000) / RATE
+          this.anchor = replay(me, commands, simulated, until, this.snapshotAt, speed)
         }
       } else {
         // 兼容未提供输入流的旧服务器。只有这条路径需要记录渲染帧。
@@ -226,13 +250,23 @@ export class Movement {
       if (turn) this.anchor = p
       const tolerance = now < this.steeringUntil ? 0 : speed * interval
       const next = reconcile(this.local, p, this.anchor, tolerance, dt)
-      // 若上行丢失但快照不断到达，最多领先服务器两个预测窗口，仍允许向服务器位置靠近。
-      const distance = Math.hypot(next.x - me.x, next.y - me.y)
-      if (
-        distance <= 2 * speed * predictionLimit ||
-        distance < Math.hypot(this.local.x - me.x, this.local.y - me.y)
-      )
-        this.local = next
+      // 前后两包可能恰好落在折返点两侧的同一位置。新的移动确认也表示服务端在推进。
+      const advancing =
+        matched &&
+        (commands[0].x !== 0 || commands[0].y !== 0) &&
+        (this.previous?.input?.seq !== ack.seq ||
+          this.previous.players.some((old) => old.id === me.id && (old.x !== me.x || old.y !== me.y)))
+      // 上行失联时限制领先距离。序号输入扣除快照年龄，转身靠近服务器位置不受限。
+      const age = commands ? Math.min(maxGap, now - this.snapshotAt) : 0
+      const lead = speed * (2 * predictionLimit + age)
+      const offset = { x: next.x - me.x, y: next.y - me.y }
+      const distance = Math.hypot(offset.x, offset.y)
+      if (advancing || distance <= lead) this.local = next
+      else {
+        const current = Math.hypot(this.local.x - me.x, this.local.y - me.y)
+        if (distance < current) this.local = next
+        else if (current < lead) this.local = advance(me, offset, lead / distance)
+      }
     }
     this.lastDir = dir
     this.id = me?.id

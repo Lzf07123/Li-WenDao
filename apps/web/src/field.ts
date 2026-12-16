@@ -214,18 +214,22 @@ export function mount(parent: HTMLElement, source: Paint) {
         this.units.set(id, img)
       }
       const local = this.movement.local
-      const ally = !input && 'online' in body ? this.movement.teammate(body, img) : undefined
-      const target = input && local ? local : (ally ?? body)
-      const k = input ? 1 : (ally?.blend ?? this.movement.blend)
+      const remote = input
+        ? undefined
+        : 'online' in body
+          ? this.movement.teammate(body, img)
+          : this.movement.enemy(body, img)
+      const target = remote ?? local ?? body
+      const k = remote?.blend ?? 1
       const dx = target.x - img.x,
         dy = target.y - img.y
       // 本机朝向和步态取自输入，避免高刷新率下单帧位移过小或停步校正导致闪动。
-      const facing = ally?.resting ? 0 : (input?.x ?? dx)
+      const facing = remote?.resting ? 0 : (input?.x ?? dx)
       if (kind !== 0 && local) img.flipX = local.x < img.x
       else if (Math.abs(facing) > 0.05) img.flipX = facing < 0
       const moving = input
         ? !!(input.x || input.y)
-        : !ally?.resting && dx * dx + dy * dy > (ally ? 0.05 ** 2 : 2)
+        : !remote?.resting && dx * dx + dy * dy > (kind === 0 ? 0.05 ** 2 : 2)
       img.x += dx * k
       img.y += dy * k
       // 起停只改变步频和幅度，沿用上一帧的相位，避免角色高度突然跳变。
