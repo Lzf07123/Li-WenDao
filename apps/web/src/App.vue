@@ -32,6 +32,7 @@ import {
   arts,
   clock,
   evolutions,
+  isSeed,
   keys,
   label,
   markSeconds,
@@ -41,14 +42,17 @@ import {
   REACTION_CAP,
   REACTION_COOLDOWN,
   recipes,
+  realmNodes,
   relics,
   RULESET_VERSION,
   sects,
   tints,
   traits,
   type Art,
-  type Evo
+  type Evo,
+  type GameMode
 } from '../../../packages/game-config'
+import type { Journey } from '../../../packages/protocol'
 import {
   room,
   self,
@@ -78,6 +82,15 @@ type Page = keyof typeof pages | ''
 const page = ref<Page>(''),
   code = ref(''),
   name = ref<string>(localStorage.wdName ?? '云中客')
+const mode = ref<GameMode>('quick')
+const seedText = ref('')
+const realmLabel = computed(() =>
+  mode.value === 'realm' ? '三层秘境 · 约 15～21 分钟' : '青云竹海 · 五分钟渡劫'
+)
+function journeyText(journey: Journey) {
+  const path = journey.path.map((k) => realmNodes[k]).join(' › ')
+  return '种子 ' + journey.seed + (path ? ' · ' + path : '')
+}
 const volume = ref(Number(localStorage.wdVol ?? 40)),
   muted = ref(localStorage.wdMute === 'yes')
 const detail = ref(localStorage.wdDetail !== 'off'),
@@ -152,7 +165,14 @@ function submit(action: 'solo' | 'join' | 'host' | 'party') {
   if (action === 'join') {
     if (!/^\d{6}$/.test(code.value)) return toast('请输入六位房间码')
     send('room:join', { name: id, code: code.value, ...selection.value })
-  } else send('room:create', { name: id, solo: action === 'solo', ...selection.value })
+  } else {
+    let seed: number | undefined
+    if (mode.value === 'realm' && seedText.value) {
+      seed = Number(seedText.value)
+      if (!/^\d+$/.test(seedText.value) || !isSeed(seed)) return toast('秘境种子须为 0～4294967295 的整数')
+    }
+    send('room:create', { name: id, solo: action === 'solo', mode: mode.value, seed, ...selection.value })
+  }
 }
 async function copyRoom() {
   try {
@@ -298,6 +318,25 @@ onMounted(() => {
           >
           <ChevronRight />
         </button>
+        <div class="modes" role="group" aria-label="修炼模式">
+          <button :aria-pressed="mode === 'quick'" @click="mode = 'quick'">
+            快速渡劫 <small>5 分</small>
+          </button>
+          <button :aria-pressed="mode === 'realm'" @click="mode = 'realm'">
+            秘境寻仙 <small>三层</small>
+          </button>
+        </div>
+        <label v-if="mode === 'realm'" class="seed">
+          <span>15～21 分钟</span>
+          <input
+            v-model.trim="seedText"
+            inputmode="numeric"
+            maxlength="10"
+            aria-label="秘境种子"
+            placeholder="随机种子 · 可填数字"
+            @keyup.enter="submit('solo')"
+          />
+        </label>
         <button class="banner gold" :disabled="busy" @click="submit('solo')"><Swords />单人修炼</button>
         <button class="banner" :disabled="busy" @click="submit('party')"><UsersRound />多人组队</button>
         <div class="links">
@@ -310,7 +349,10 @@ onMounted(() => {
 
     <section class="panel lobby" v-else-if="lobby">
       <button class="back" aria-label="离开房间" @click="send('room:leave')"><ArrowLeft /></button>
-      <h2>青云竹海</h2>
+      <h2>{{ room.mode === 'realm' ? '秘境寻仙' : '青云竹海' }}</h2>
+      <p v-if="room.mode === 'realm'" class="hint">
+        三层同行 · 投票选路 · {{ room.seed === undefined ? '随机路线' : '种子 ' + room.seed }}
+      </p>
       <button class="copy" @click="copyRoom">
         房间码 <strong>{{ room.code }}</strong
         ><Copy :size="18" />
@@ -344,7 +386,10 @@ onMounted(() => {
 
     <section class="panel results" v-else-if="result">
       <h2>{{ result.won ? '渡劫成功' : '渡劫失败' }}</h2>
-      <p class="hint">{{ result.reason }} · 青云竹海 · {{ clock(result.seconds) }}</p>
+      <p class="hint">
+        {{ result.reason }} · {{ result.realm ? '秘境寻仙' : '青云竹海' }} · {{ clock(result.seconds) }}
+      </p>
+      <p v-if="result.realm" class="journey">{{ journeyText(result.realm) }}</p>
       <div class="record" v-if="unlocked.length">
         <strong>新成就</strong>
         <div v-for="k in unlocked" :key="k">
@@ -397,7 +442,7 @@ onMounted(() => {
         <Archive v-if="page === 'archive'" />
         <Account v-if="page === 'account'" />
         <template v-if="page === 'party'">
-          <p class="hint">青云竹海 · 1 至 4 人 · 五分钟渡劫</p>
+          <p class="hint">{{ realmLabel }} · 1 至 4 人</p>
           <button class="banner gold" @click="submit('host')"><Plus />创建房间</button>
           <div class="separator">或输入房间码加入</div>
           <input
@@ -432,8 +477,14 @@ onMounted(() => {
             突破时，能与自己或队友搭配的功法会显示联动名称。
           </p>
           <h3>五 · 渡劫</h3>
-          <p>第四分钟青鳞蛟王现身，在五分钟时限内斩灭妖王。全队倒下或超时则挑战失败。</p>
-          <h3>六 · 修行录</h3>
+          <p>快速渡劫中，第四分钟青鳞蛟王现身，在五分钟时限内斩灭妖王。全队倒下或超时则挑战失败。</p>
+          <h3>六 · 秘境寻仙</h3>
+          <p>
+            在主菜单切换模式，留空种子随机出发，也可输入历练记录中的种子重走旧路。
+            每层投票选路三次，各守住百秒，再于 75 秒内击败蛟王。功法、气血和灵石带到下一层。
+            试炼需分别站入两处阵眼，同时守满三秒。只剩一人在线存活时守任一处即可。
+          </p>
+          <h3>七 · 修行录</h3>
           <p>完成对局可达成成就，解锁藏经阁、妖兽图鉴与法宝。法宝限一件，只影响首次突破的候选功法。</p>
           <button class="text" @click="page = 'manual'">查阅功法图鉴 <ChevronRight :size="16" /></button>
         </template>
@@ -507,7 +558,8 @@ onMounted(() => {
               <strong :class="r.won ? 'green' : ''">{{ r.won ? '渡劫成功' : '渡劫失败' }}</strong
               ><small>{{ new Date(r.at).toLocaleString('zh-CN') }}</small>
             </div>
-            青云竹海 · {{ r.team.length }}人 · {{ clock(r.seconds) }}
+            {{ r.realm ? '秘境寻仙' : '青云竹海' }} · {{ r.team.length }}人 · {{ clock(r.seconds) }}
+            <p v-if="r.realm" class="journey">{{ journeyText(r.realm) }}</p>
             <div v-if="r.player">
               {{ sects[r.player.sect].name }}{{ r.player.relic ? ' · ' + relics[r.player.relic].name : '' }} ·
               击杀 {{ r.player.kills }} · 治疗 {{ r.player.healing }}{{ r.player.left ? ' · 已离队' : '' }}

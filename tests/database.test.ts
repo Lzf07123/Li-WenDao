@@ -75,6 +75,19 @@ it('preserves reaction damage and teammate credit on replayed saves and both his
   for (const p of [a, b]) expect(await db.history(p.id)).toEqual([result])
 })
 
+it('秘境种子与路径随整局幂等保存，两名成员回读一致', async () => {
+  const g = demo(2)
+  for (const p of g.heroes) {
+    p.id = 'realm-' + p.slot
+    p.hp = 0
+  }
+  g.step()
+  const result: Result = { ...g.result!, id: 'realm', realm: { seed: 0, path: ['normal', 'trial'] } }
+  await db.save(result)
+  await db.save({ ...result, realm: { seed: 20, path: ['elite'] } })
+  for (const p of g.heroes) expect(await db.history(p.id)).toEqual([result])
+})
+
 it('counts only committed personal results, once per battle, even beyond the 20 most recent', async () => {
   const g = demo(3)
   const [healer, ally, leaver] = g.heroes

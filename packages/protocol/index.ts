@@ -1,11 +1,37 @@
-import type { Achievement, Art, Loadout, Reaction } from '../game-config'
+import type { Achievement, Art, Branch, GameMode, Loadout, Reaction, RealmNode } from '../game-config'
 export type Pt = { x: number; y: number }
 export type Input = Pt &
   ({ stream: number; seq: number; at?: never } | { stream?: never; seq?: never; at?: number })
 export type PollingInput = { token: string; input: Extract<Input, { seq: number }> }
 export type InputAck = { tick: number } & ({ seq: number; at?: never } | { at: number; seq?: never })
 export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
-export type Room = { code: string; host: string; phase: 'lobby' | 'play' | 'end'; members: Member[] }
+export type Room = {
+  code: string
+  host: string
+  phase: 'lobby' | 'play' | 'end'
+  members: Member[]
+  mode: GameMode
+  seed?: number
+}
+export type RouteVote = { battle: string; round: number; choice: Branch }
+export type Journey = { seed: number; path: RealmNode[] }
+export type RealmFrame = {
+  floor: number
+  step: number
+  remaining: number
+  stones: number
+  node?: RealmNode
+  ballot?: {
+    battle: string
+    round: number
+    seed: number
+    forks: Branch[][]
+    taken: RealmNode[]
+    votes: Record<string, Branch>
+  }
+  trial?: { required: number; occupied: boolean[]; held: number }
+  bonus?: string
+}
 export type Profile = { bound: boolean; achievements: Achievement[] }
 export type Levels = Record<Art, number>
 export type ReactionStat = { kind: Reaction; assist: string | null; count: number; damage: number }
@@ -20,7 +46,15 @@ export type Stats = Pick<Member, 'id' | 'name' | 'slot' | 'sect' | 'relic'> & {
   lv: number
   skills: Levels
 }
-export type Result = { id: string; won: boolean; reason: string; seconds: number; team: Stats[]; at: string }
+export type Result = {
+  id: string
+  won: boolean
+  reason: string
+  seconds: number
+  team: Stats[]
+  at: string
+  realm?: Journey
+}
 export type Body = Omit<Stats, 'reactions'> &
   Pt & {
     hp: number
@@ -54,6 +88,7 @@ export type Effect = Pt & {
 }
 export type Frame = {
   time: number
+  realm?: RealmFrame
   stream?: number
   input?: InputAck
   players: Body[]
@@ -68,7 +103,10 @@ export type Frame = {
 export type Reply = (error?: string) => void
 export interface Requests {
   'account:bind': (args: { key: string }, ack: Reply) => void
-  'room:create': (args: { name: string; solo?: boolean } & Partial<Loadout>, ack: Reply) => void
+  'room:create': (
+    args: { name: string; solo?: boolean; mode?: GameMode; seed?: number } & Partial<Loadout>,
+    ack: Reply
+  ) => void
   'room:join': (args: { code: string; name: string } & Partial<Loadout>, ack: Reply) => void
   'room:loadout': (args: Loadout, ack: Reply) => void
   'room:leave': (ack: Reply) => void
@@ -77,6 +115,7 @@ export interface Requests {
   'game:again': (ack: Reply) => void
   'player:input': (move: Input) => void
   'skill:choose': (args: { art: Art; ticket: number }, ack: Reply) => void
+  'route:vote': (args: RouteVote, ack: Reply) => void
   history: (ack: (rows: Result[]) => void) => void
 }
 export interface Notices {

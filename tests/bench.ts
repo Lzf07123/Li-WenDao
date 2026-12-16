@@ -1,8 +1,15 @@
 import { performance } from 'node:perf_hooks'
-import { demo } from './fixture'
+import { demo, members } from './fixture'
+import { Battle } from '../packages/game-core'
 import { RATE, reactionKeys } from '../packages/game-config'
 
-const g = demo(4)
+const realm = process.argv.includes('--realm')
+const g = realm ? new Battle('bench', members(4), undefined, 2026) : demo(4)
+if (realm) {
+  for (const p of g.heroes) g.vote(p, { battle: g.id, round: 1, choice: 'trial' })
+  g.step()
+  if (g.realm?.node !== 'trial') throw Error('未进入阵眼试炼')
+}
 const combos = process.argv.includes('--reactions')
 const samples: number[] = []
 let bytes = 0

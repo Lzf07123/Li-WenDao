@@ -174,7 +174,12 @@ socket.on('game:snapshot', (f) => {
   if (f.stream !== frame.value?.stream) clearMoves()
   const p = f.players.find((a) => a.id === self.value)
   if (p && me.value && p.lv > me.value.lv) sound('level')
-  if (f.time >= 240 && (frame.value?.time ?? 0) < 240) sound('boss')
+  if (
+    f.realm
+      ? f.realm.node === 'guardian' && frame.value?.realm?.node !== 'guardian'
+      : f.time >= 240 && (frame.value?.time ?? 0) < 240
+  )
+    sound('boss')
   frame.value = f
 })
 socket.on('game:result', (r) => {
@@ -221,6 +226,7 @@ export function send(
     | ['room:leave' | 'game:start' | 'game:again']
     | ['room:ready', boolean]
     | ['skill:choose', Parameters<Requests['skill:choose']>[0]]
+    | ['route:vote', Parameters<Requests['route:vote']>[0]]
 ) {
   if (!online.value) return toast('正在连接服务器，请稍候')
   if (busy.value) return

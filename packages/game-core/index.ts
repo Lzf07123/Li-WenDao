@@ -11,8 +11,10 @@ import {
   MIRE_SECONDS,
   MIRE_SPEED,
   mobs,
+  NODE_SECONDS,
   pace,
   RATE,
+  realmFloors,
   REACTION_CAP,
   REACTION_COOLDOWN,
   recipes,
@@ -23,6 +25,7 @@ import {
   type Evo,
   type Mark
 } from '../game-config'
+import { Expedition, seeded } from './realm'
 import type {
   Body,
   Effect,
@@ -33,6 +36,7 @@ import type {
   Orb,
   Pt,
   Result,
+  RouteVote,
   Stats,
   Unit,
   Zone
@@ -81,9 +85,12 @@ type Enemy = Unit & {
 }
 type Missile = Orb & { dir: Pt; expire: number }
 const levels = () => Object.fromEntries(keys.map((k) => [k, 0])) as Levels
-export function hero(m: Member, n: number): Hero {
-  const angle = (m.slot * Math.PI) / 2,
+function startingPoint(slot: number, n: number) {
+  const angle = (slot * Math.PI) / 2,
     radius = n > 1 ? 50 : 0
+  return { x: MID + radius * Math.cos(angle), y: MID + radius * Math.sin(angle) }
+}
+export function hero(m: Member, n: number): Hero {
   return {
     id: m.id,
     name: m.name,
@@ -91,8 +98,7 @@ export function hero(m: Member, n: number): Hero {
     sect: m.sect,
     relic: m.relic,
     online: true,
-    x: MID + radius * Math.cos(angle),
-    y: MID + radius * Math.sin(angle),
+    ...startingPoint(m.slot, n),
     dir: zero(),
     stream: 0,
     hp: 120,
@@ -165,6 +171,8 @@ export function choose(p: Hero, art: Art, ticket: number, random: () => number) 
   return true
 }
 export class Battle {
+  readonly realm?: Expedition
+  private readonly random: () => number
   heroes: Hero[]
   enemies: Enemy[] = []
   shots: Missile[] = []
@@ -179,13 +187,29 @@ export class Battle {
   get time() {
     return this.ticks / RATE
   }
+  private get stage() {
+    const r = this.realm
+    if (!r) return Math.floor(this.time / 60)
+    const elapsed = (r.step - 1) * NODE_SECONDS + (this.ticks - r.started) / RATE
+    return (r.floor - 1) * 3 + Math.min(4, Math.floor(elapsed / 60))
+  }
   constructor(
     public id: string,
     members: Member[],
-    private random: () => number = Math.random
+    random?: () => number,
+    realmSeed?: number
   ) {
     this.heroes = members.map((m) => hero(m, members.length))
-    for (let i = 0; i < 4 * members.length; i++) this.spawn(i % members.length, 0, 105 + this.random() * 172)
+    this.random = random ?? (realmSeed === undefined ? Math.random : seeded(realmSeed ^ 0x9e3779b9))
+    if (realmSeed !== undefined) {
+      this.realm = new Expedition(id, realmSeed)
+      return
+    }
+    this.opening()
+  }
+  private opening() {
+    const n = this.heroes.length
+    for (let i = 0; i < 4 * n; i++) this.spawn(i % n, 0, 105 + this.random() * 172)
   }
   resetInput(p: Hero, stream: number) {
     p.stream = stream
@@ -194,6 +218,7 @@ export class Battle {
     p.input = undefined
   }
   input(p: Hero, { x, y, stream, seq, at }: Input) {
+    if (this.realm && !this.realm.node) return false
     if (!Number.isFinite(x) || !Number.isFinite(y)) return false
     const len = Math.max(1, Math.hypot(x, y))
     const dir = { x: x / len, y: y / len }
@@ -216,7 +241,11 @@ export class Battle {
     return true
   }
   select(p: Hero, k: Art, ticket: number) {
+    if (this.realm && !this.realm.node) return false
     return choose(p, k, ticket, this.random)
+  }
+  vote(p: Hero, req: RouteVote) {
+    return !this.result && !!this.realm?.vote(p, req)
   }
   spawn(index: number, kind: number, distance = 435) {
     const p = this.heroes[index]
@@ -229,9 +258,10 @@ export class Battle {
       if (this.heroes.every((h) => !h.hp || dist({ x, y }, h) > Math.min(distance * 0.8, 225))) break
     }
     const n = this.heroes.length
+    const bossScale = 1 + ((this.realm?.floor ?? 1) - 1) * 2.5
     const max = Math.round(
       mobs[kind].hp *
-        (kind === 4 ? 1 + (n - 1) * 1.3 : (1 + 0.17 * (n - 1)) * (1 + Math.floor(this.time / 60) * 0.38))
+        (kind === 4 ? (1 + (n - 1) * 1.3) * bossScale : (1 + 0.17 * (n - 1)) * (1 + this.stage * 0.38))
     )
     const e: Enemy = {
       id: ++this.serial,
@@ -419,7 +449,9 @@ export class Battle {
     while (p.xp >= p.need) {
       p.xp -= p.need
       p.lv++
-      p.need = 2 + Math.ceil(p.lv * (1 + 0.65 * (this.heroes.length - 1)))
+      // 三层共用一套功法，后段拉开突破间隔，为第三层保留选牌空间。
+      const extra = this.realm ? Math.max(0, p.lv - 22) ** 2 : 0
+      p.need = 2 + Math.ceil((p.lv + extra) * (1 + 0.65 * (this.heroes.length - 1)))
       p.pending++
       p.hp = Math.min(p.max, p.hp + 4)
     }
@@ -536,6 +568,7 @@ export class Battle {
       reason,
       at: new Date().toISOString(),
       seconds: Math.floor(this.time),
+      ...(this.realm && { realm: { seed: this.realm.seed, path: [...this.realm.path] } }),
       team: this.heroes.map((p) => ({
         ...stats(p),
         reactions: p.reactions.map((r) => ({ ...r })),
@@ -543,18 +576,62 @@ export class Battle {
       }))
     }
   }
-  step() {
+  private advanceRealm(r: Expedition) {
+    this.enemies = []
+    this.shots = []
+    this.zones = []
+    this.fx = []
+    this.boss = undefined
+    this.pattern = 0
+    this.spawnIn = 0
+    r.advance(this.ticks)
+    if (r.node === 'guardian') return
+    for (const p of this.heroes) {
+      Object.assign(p, startingPoint(p.slot, this.heroes.length))
+      p.loot = []
+      p.rescue = 0
+      this.resetInput(p, p.stream)
+    }
+  }
+  private finishRealmStep(r: Expedition) {
+    if (this.boss && !this.boss.hp && r.floor === realmFloors.length)
+      return this.end(true, '斩灭青鳞蛟王，踏遍三层秘境')
+    if (!this.heroes.some((h) => h.hp && !h.departed)) return this.end(false, '全队倒下')
+    if (this.boss && !this.boss.hp) return this.advanceRealm(r)
+    if (r.node === 'trial' && !r.sealed) {
+      r.capture(this.heroes)
+      if (r.sealed) for (const p of this.heroes) if (!p.departed) p.pending++
+    }
+    if (this.ticks < r.deadline) return
+    if (r.node === 'guardian') return this.end(false, '守关时限已至')
+    if (r.node === 'trial' && !r.sealed) return this.end(false, '未能同时点亮阵眼')
+    this.advanceRealm(r)
+  }
+  step(host = this.heroes[0].id) {
     if (this.result) return
     if (this.ticks % 2 === 0) this.fx = []
     this.ticks++
+    const r = this.realm
+    if (r && !r.node) {
+      if (!this.heroes.some((h) => h.hp && !h.departed)) return this.end(false, '全队倒下')
+      const choice = r.resolve(this.ticks, this.heroes, host)
+      if (choice) {
+        r.enter(choice, this.ticks)
+        r.grant(this.heroes)
+        if (r.path.length === 1) this.opening()
+        r.capture(this.heroes)
+      }
+      return
+    }
     for (const p of this.heroes) this.updateHero(p)
     const alive = this.heroes.filter((h) => h.hp && h.online)
     if (alive.length) {
       this.spawnIn -= dt
-      const stage = Math.floor(this.time / 60)
+      const stage = this.stage
       const n = this.heroes.length
       const pick = () => this.heroes.indexOf(alive[Math.floor(this.random() * alive.length)])
-      if (this.time >= 240 && !this.boss) this.boss = this.spawn(pick(), 4, 310)
+      if ((r ? r.node === 'guardian' : this.time >= 240) && !this.boss) this.boss = this.spawn(pick(), 4, 310)
+      if (r?.node === 'elite' && (this.ticks - r.started - 1) % (20 * RATE) === 0) this.spawn(pick(), 3, 320)
       if (this.spawnIn <= 0 && this.enemies.length < 150) {
         const a = this.random()
         const k = stage >= 3 && a < 0.11 ? 3 : stage >= 2 && a < 0.23 ? 2 : stage >= 1 && a < 0.61 ? 1 : 0
@@ -564,6 +641,7 @@ export class Battle {
       }
       this.updateEnemies(alive)
     }
+    if (r) return this.finishRealmStep(r)
     if (this.boss && !this.boss.hp) this.end(true, '斩灭青鳞蛟王')
     else if (!this.heroes.some((h) => h.hp && !h.departed)) this.end(false, '全队倒下')
     else if (this.ticks >= DURATION * RATE) this.end(false, '天劫降临，时限已至')
@@ -571,6 +649,7 @@ export class Battle {
   shared() {
     return {
       time: this.time,
+      ...(this.realm && { realm: this.realm.frame(this.ticks) }),
       players: this.heroes.map(publicBody),
       fx: this.fx,
       zones: this.zones,

@@ -91,6 +91,57 @@ it('isolates rooms, enforces capacity, ownership, readiness and in-game restrict
   expect(room.host).toBe(b.id)
   expect(room.members[0].ready).toBe(true)
 })
+it('秘境校验模式和种子，房主掉线撤票并移交裁决，重连和再战隔离旧票', async () => {
+  const [a, b, c, other] = await Promise.all([guest(), guest(), guest(), guest()])
+  for (const seed of [-1, 1.5, '1', null, 4294967296])
+    expect(await a.send('room:create', { name: '云', mode: 'realm', seed })).toBeTruthy()
+  expect(await a.send('room:create', { name: '云', mode: 'invalid' })).toBeTruthy()
+  expect(await a.send('room:create', { name: '云', seed: 0 })).toBeTruthy()
+  const created = once(a.s, 'room:state')
+  await a.send('room:create', { name: '云', mode: 'realm', seed: 2026 })
+  const [state] = await created
+  expect(state).toMatchObject({ mode: 'realm', seed: 2026 })
+  const room = api.rooms.get(state!.code)!
+  for (const peer of [b, c]) {
+    await peer.send('room:join', { code: room.code, name: '竹' })
+    await peer.send('room:ready', true)
+  }
+  await a.send('game:start')
+  const g = room.game!
+  const [frame] = await once(a.s, 'game:snapshot')
+  const vote = { battle: g.id, round: 1, choice: 'trial' }
+  expect(frame.realm?.ballot).toMatchObject({ battle: g.id, round: 1, seed: 2026 })
+  expect(await other.send('route:vote', vote)).toBeTruthy()
+  expect(await b.send('route:vote', null)).toBeTruthy()
+  expect(await b.send('route:vote', { ...vote, choice: 'guardian' })).toBeTruthy()
+  expect(await a.send('route:vote', vote)).toBeUndefined()
+  expect(await a.send('route:vote', vote)).toBeTruthy()
+  a.s.disconnect()
+  await vi.waitFor(() => expect(room.host).toBe(b.id))
+  const back = await guest(a.key)
+  const [resumed] = await once(back.s, 'game:snapshot')
+  expect(resumed.realm?.ballot?.votes).toEqual({})
+  await b.send('route:vote', { ...vote, choice: 'merchant' })
+  await c.send('route:vote', vote)
+  await back.send('room:leave')
+  api.tick()
+  expect(g.realm!.node).toBe('merchant')
+  const initialStream = g.heroes[1].stream
+  g.ticks = g.realm!.deadline - 1
+  api.tick()
+  expect(g.heroes[1].stream).not.toBe(initialStream)
+  expect(await b.send('route:vote', vote)).toBeTruthy()
+  g.heroes.forEach((p) => (p.hp = 0))
+  api.tick()
+  expect((await b.send('history'))[0].realm).toEqual({ seed: 2026, path: ['merchant'] })
+  await b.send('game:again')
+  await c.send('room:ready', true)
+  await b.send('game:start')
+  expect(room.game!.realm!.seed).toBe(2026)
+  expect(await b.send('route:vote', vote)).toBeTruthy()
+  expect(room.game!.realm!.path).toHaveLength(0)
+})
+
 it('resumes the same character and expires a missing guest', async () => {
   const a = await guest()
   await a.send('room:create', { name: '山', solo: true })

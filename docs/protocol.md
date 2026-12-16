@@ -1,4 +1,4 @@
-# 通信协议 · 0.7 开发版
+# 通信协议 · 0.8 开发版
 
 HTTP GET /api/health 执行一次数据库检查，正常返回 status=ok 和规则版本。Socket.IO 4 默认路径 /socket.io/，使用同源连接。共享类型见 [packages/protocol](../packages/protocol/index.ts)。访客握手使用 auth.key，已绑定账号使用 auth.account，二者互斥，均为 24 字节随机数的十六进制表示。服务器只将公共玩家 ID 发给同房玩家。不要在日志或分享链接中暴露密钥。
 
@@ -11,7 +11,7 @@ HTTP GET /api/health 执行一次数据库检查，正常返回 status=ok 和规
 | 事件 | 参数与行为 |
 | --- | --- |
 | account:bind | 在房间外用 key 将当前游客绑定至新账号，保留原玩家 ID |
-| room:create | name、可选 solo、sect、relic。单人直接开局，否则进入六位数字房间 |
+| room:create | name、可选 solo、sect、relic、mode、seed。mode 默认 quick，仅 realm 可指定 0～4294967295 的整数种子。单人直接开局，否则进入六位数字房间 |
 | room:join | name、code、可选 sect、relic。仅大厅可加入，最多四人 |
 | room:loadout | 在大厅设置 sect 和 relic，服务器校验解锁状态，非房主变更后需重新准备 |
 | room:ready | 布尔值。房主默认准备 |
@@ -19,15 +19,28 @@ HTTP GET /api/health 执行一次数据库检查，正常返回 status=ok 和规
 | game:start | 限房主且全员在线并已准备 |
 | player:input | 单个对象，包含方向分量 x、y，输入流编号 stream 和方向序号 seq。松手发零向量。保活和补发沿用同一序号。详见[移动确认](#移动确认) |
 | skill:choose | art 是功法键，ticket 必须等于本人当前牌组序号且选项在候选内 |
+| route:vote | battle、round、choice。仅当前秘境选路期间有效，每位在线成员各投一次，必须附回调 |
 | game:again | 结算后仅房主可发。单人直接开新局，多人全队回大厅重新准备 |
 | history | 回调返回当前访客最近 20 场，按结算时间倒序 |
 
 ## 服务端发送
 
-- welcome 的第一个参数是公共玩家 ID。仅长轮询连接可收到第二个参数 `inputToken`，用于[长轮询补发](#长轮询补发)。profile 提供绑定状态和成就列表，结算写入后按玩家刷新。room:state 包含 code、host、phase 和成员。phase 依次为 lobby、play、end，退出后房间为 null。
+- welcome 的第一个参数是公共玩家 ID。仅长轮询连接可收到第二个参数 `inputToken`，用于[长轮询补发](#长轮询补发)。profile 提供绑定状态和成就列表，结算写入后按玩家刷新。room:state 包含 code、host、phase、mode、房主指定的可选 seed 和成员。phase 依次为 lobby、play、end，退出后房间为 null。
 - game:snapshot 每两次逻辑更新发一次，可丢弃过期快照。公共字段含 time、players、enemies、shots、zones、fx。玩家和飞弹坐标保留两位小数，怪物和掉落物坐标取整。飞弹可携带 `velocity: { x, y }`，表示每秒沿两轴移动的像素数，保留两位小数。各自附加 drops、options、ticket、stream 和可选的 input。客户端只发送移动意图和选择，命中、经验、冷却和战绩均由服务器计算。
 - game:result 包括 id、won、reason、seconds、at 和 team。team 按成员给出门派、法宝、伤害、承伤、击杀、救援、治疗、等级、功法和联动贡献。notice 表示可展示的异常信息。
 - 断开后立即停止控制该角色，30 秒内凭原密钥返回。房主掉线时转让给首位在线队友。过期后释放成员，空房销毁。当前没有跨进程恢复。
+
+## 秘境选路
+
+秘境复用 `play` 阶段和原有快照。加入者沿用房主设置，未指定种子时每次开局由服务器生成新种子，指定种子时再战保留。以下字段只在秘境出现。
+
+- `game:snapshot.realm` 含从 1 开始的层数 floor 和层内步数 step，当前投票或节点剩余秒数 remaining，以及全队灵石 stones。整局 time 始终递增，包含选路时间。
+- 选路时附 ballot，包含对局 ID battle、轮号 round、实际种子 seed、本层三对候选 forks、已选节点 taken、玩家公共 ID 到选择的映射 votes。客户端取 `forks[step - 1]` 的一项作为 choice，连同 battle、round 提交。轮号按已进入的节点数加一计算，包含守关。服务端按连接身份验票，拒绝跨局、过期、重复及候选外的投票。
+- 投票期间拒绝移动和选功法，换场进入投票时重置输入流。断开或离队立即撤票。在线成员投齐或 15 秒到期后按票数选路，平票采用当前在线房主的票，房主未投时取第一项。重连从最新快照恢复当前进度。
+- 战斗时附 node 和可选的补给提示 bonus。试炼另附 trial，包含所需阵眼数 required、按左右排列的占用标志 occupied、已连续守住的秒数 held。坐标、半径和所需秒数见 [game-config](../packages/game-config/index.ts)。
+- `game:result.realm` 与 `history[].realm` 含种子 seed 和实际进入的节点序列 path，包含失败时所在节点。随每人的 `Record.stats` JSON 保存，回读时还原为整局信息。旧战绩缺少 realm 时按快速对局显示。
+
+由 0.7 升级或回退均无需数据库迁移。等对局结束后同步切换前后端并刷新网页。旧客户端仍可创建快速对局，参与秘境的成员均应使用新版网页。回退后旧版网页无法显示秘境路线，已写入的 JSON 保留。
 
 ## 移动确认
 
