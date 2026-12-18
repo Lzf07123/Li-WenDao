@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
-import { LogOut, Swords, ChevronsUp, ChevronDown, CircleArrowUp, Compass } from 'lucide-vue-next'
+import { Swords, ChevronsUp, ChevronDown, CircleArrowUp, Compass } from 'lucide-vue-next'
 import {
   DURATION,
   keys,
@@ -18,15 +18,21 @@ import {
   type Art,
   type Evo
 } from '../../../packages/game-config'
-import { frame, me, self, send, move, toast } from './session'
-import { direction, dragStick, stickRadius } from './controls'
+import type { Pt } from '../../../packages/protocol'
+import { busy, frame, me, self, send, move, toast } from './session'
+import { direction, dragStick, stickOrigin, stickRadius } from './controls'
 import { InputStream } from './commands'
 import RouteBallot from './RouteBallot.vue'
-const props = defineProps<{ detail: boolean; motion: boolean; covered: boolean }>()
-defineEmits<{ exit: [] }>()
+const props = defineProps<{
+  detail: boolean
+  motion: boolean
+  covered: boolean
+  rightStick: boolean
+  powerSaving: boolean
+}>()
 const field = ref<HTMLElement>()
-const hide = ref(false),
-  loading = ref(true)
+const pickMode = ref<'compact' | 'details' | 'later'>('compact')
+const loading = ref(true)
 const time = computed(() => Math.floor(frame.value?.time || 0))
 const realm = computed(() => frame.value?.realm)
 const voting = computed(() => !!realm.value?.ballot)
@@ -41,7 +47,7 @@ const trialGoal = computed(() => {
 const boss = computed(() => frame.value?.enemies.find((e) => e.kind === 4))
 const friends = computed(() => frame.value?.players.filter((p) => p.id !== self.value && p.online) ?? [])
 const available = computed(() => !voting.value && me.value?.hp && frame.value?.options.length)
-const cards = computed(() => available.value && !hide.value && !props.covered)
+const cards = computed(() => available.value && pickMode.value !== 'later' && !props.covered)
 const known = computed(() => keys.filter((k) => me.value?.skills[k]))
 function comboNames(art: Art) {
   const learned = (k: Art) => frame.value?.players.some((p) => p.online && p.skills[k])
@@ -54,23 +60,30 @@ function comboNames(art: Art) {
 const stage = computed(() =>
   realm.value ? '第' + realm.value.floor + '层' : stages[Math.min(4, Math.floor(time.value / 60))]
 )
-let picked = -1
+const stick = ref<HTMLElement>()
+const dragging = ref(false)
+let joy = { x: 0, y: 0 }
+let base: Pt | undefined
 watch(
   () => frame.value?.ticket,
-  (t) => {
-    if (t !== picked) hide.value = false
+  () => {
+    // 每轮直接给出可点的候选，拖动摇杆不改变选招状态。
+    pickMode.value = 'compact'
   }
 )
 function choose(k: Art) {
-  if (!cards.value || !frame.value) return
-  picked = frame.value.ticket
-  send('skill:choose', { art: k, ticket: picked })
-  hide.value = true
+  if (!cards.value || !frame.value || busy.value) return
+  send('skill:choose', { art: k, ticket: frame.value.ticket })
+  pickMode.value = 'later'
 }
-const joy = ref({ x: 0, y: 0 }),
-  base = ref<{ x: number; y: number }>()
+function secondTouch(e: PointerEvent) {
+  // 主触点在摇杆上时，浏览器不一定为另一根手指合成 click。滚动会触发 pointercancel。
+  if (e.pointerType !== 'touch' || e.isPrimary) return
+  const button = (e.target as Element).closest('button')
+  if (button?.contains(document.elementFromPoint(e.clientX, e.clientY))) button.click()
+}
 const down = new Set<string>()
-const input = () => direction(down, joy.value)
+const input = () => direction(down, joy)
 let pointer = -1,
   inputs = new InputStream(),
   timer: number | undefined,
@@ -86,6 +99,7 @@ function update(dragging = false) {
 watch(
   frame,
   (next, prev) => {
+    if (!next) clear()
     if (!next || !prev || next.stream !== prev.stream) {
       inputs = new InputStream(next?.stream)
       update()
@@ -107,23 +121,26 @@ function key(e: KeyboardEvent) {
   update()
 }
 function start(e: PointerEvent) {
-  if (pointer !== -1) return
+  if (pointer !== -1 || e.button !== 0 || props.covered || voting.value || !frame.value || !stick.value) return
   pointer = e.pointerId
   ;(e.currentTarget as HTMLElement).setPointerCapture(pointer)
-  base.value = { x: e.clientX, y: e.clientY }
+  base = stickOrigin(e.clientX, e.clientY, stick.value.getBoundingClientRect())
+  dragging.value = true
+  drag(e)
 }
 function drag(e: PointerEvent) {
-  if (e.pointerId !== pointer || !base.value) return
-  const next = dragStick(base.value, e.clientX, e.clientY)
-  base.value = next.base
-  joy.value = next.joy
+  if (e.pointerId !== pointer || !base) return
+  joy = dragStick(base, e.clientX, e.clientY)
+  stick.value?.style.setProperty('--knob', `translate(${joy.x * stickRadius}px, ${joy.y * stickRadius}px)`)
   update(true)
 }
 function end(e?: PointerEvent) {
   if (e && e.pointerId !== pointer) return
-  base.value = undefined
+  base = undefined
   pointer = -1
-  joy.value = { x: 0, y: 0 }
+  dragging.value = false
+  stick.value?.style.removeProperty('--knob')
+  joy = { x: 0, y: 0 }
   update()
 }
 function clear() {
@@ -131,7 +148,10 @@ function clear() {
   end()
 }
 watch([() => props.covered, voting], clear, { flush: 'sync' })
+const portrait = window.matchMedia('(orientation: portrait)')
 onMounted(async () => {
+  portrait.addEventListener('change', clear)
+  document.addEventListener('visibilitychange', clear)
   window.addEventListener('blur', clear)
   window.addEventListener('keydown', key)
   window.addEventListener('keyup', key)
@@ -143,7 +163,8 @@ onMounted(async () => {
       me: () => me.value,
       dir: () => inputs.read(input()),
       details: () => props.detail,
-      motion: () => props.motion
+      motion: () => props.motion,
+      powerSaving: props.powerSaving
     })
     loading.value = false
   } catch {
@@ -152,6 +173,8 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   finished = true
+  portrait.removeEventListener('change', clear)
+  document.removeEventListener('visibilitychange', clear)
   window.removeEventListener('blur', clear)
   window.removeEventListener('keydown', key)
   window.removeEventListener('keyup', key)
@@ -160,7 +183,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section class="arena">
+  <section class="arena" :class="{ rightStick }">
     <div ref="field" class="field"></div>
     <div
       v-show="!voting"
@@ -172,16 +195,9 @@ onBeforeUnmount(() => {
       @lostpointercapture="end"
       @contextmenu.prevent
     >
-      <div
-        class="stick"
-        :class="{ dragging: base }"
-        :style="base ? { left: base.x + 'px', top: base.y + 'px' } : {}"
-      >
-        <i :style="{ transform: `translate(${joy.x * stickRadius}px, ${joy.y * stickRadius}px)` }" />
-      </div>
+      <div ref="stick" class="stick" :class="{ dragging }"><i /></div>
     </div>
     <div v-if="loading" class="load">正在进入青云竹海…</div>
-    <button class="disc exit" aria-label="退出秘境" @click="$emit('exit')"><LogOut /></button>
     <RouteBallot v-if="realm?.ballot" :realm="realm" />
     <template v-else-if="me && frame">
       <div class="hud">
@@ -219,15 +235,15 @@ onBeforeUnmount(() => {
       </div>
       <div v-else-if="realm?.node" class="objective">
         <template v-if="realm.bonus && realm.remaining > NODE_SECONDS - 6">{{ realm.bonus }}</template>
-        <template v-else
-          >{{ realm.step }}/4 · {{ realmNodes[realm.node] }} · {{ trialGoal || '抵御妖潮' }}</template
-        >
+        <template v-else>
+          {{ realm.step }}/4 · <span>{{ realmNodes[realm.node] }} · </span>{{ trialGoal || '抵御妖潮' }}
+        </template>
       </div>
       <div class="notice" v-if="!me.hp">
         倒地 · 等待道友救援 {{ me.rescue > 0 ? Math.ceil(3 - me.rescue) + ' 秒' : '' }}
       </div>
       <div class="notice" v-else-if="!realm && time >= 240 && time < 244">天劫降临 · 斩灭青鳞蛟王</div>
-      <div class="notice" v-else-if="!realm && time < 7 && !cards">
+      <div class="notice" v-else-if="!realm && time < 7 && !available && !dragging">
         <Compass /> <span class="kb">WASD / 方向键移动</span><span class="touch">拖动屏幕移动</span> ·
         {{ sects[me.sect].style }} · 拾取灵气
       </div>
@@ -236,20 +252,33 @@ onBeforeUnmount(() => {
           {{ arts[k][2] }}<small>{{ me.skills[k] === 6 ? '★' : me.skills[k] }}</small>
         </div>
       </div>
-      <button v-if="available && hide" class="upgrade" @click="hide = false">
+      <button
+        v-if="available && pickMode === 'later' && !covered"
+        class="upgrade"
+        @pointerup="secondTouch"
+        @click="pickMode = 'compact'"
+      >
         <ChevronsUp />功法突破 ×{{ me.pending }}
       </button>
-      <div v-if="cards" class="cards">
+      <div v-if="cards" :key="frame.ticket" class="cards" :class="pickMode" @pointerup="secondTouch">
         <div class="pickHead">
-          <CircleArrowUp :size="17" />境界突破 · 选择功法
-          <button @click="hide = true">稍后 <ChevronDown :size="14" /></button>
+          <CircleArrowUp :size="17" /><span class="kb">选择功法</span><span class="touch">突破</span>
+          <span v-if="me.pending > 1">×{{ me.pending }}</span>
+          <button
+            class="pickDetails"
+            :aria-expanded="pickMode === 'details'"
+            @click="pickMode = pickMode === 'details' ? 'compact' : 'details'"
+          >
+            {{ pickMode === 'details' ? '简略' : '详情' }}
+          </button>
+          <button @click="pickMode = 'later'">稍后 <ChevronDown :size="14" /></button>
         </div>
         <div class="pickRow">
-          <button v-for="(k, n) in frame.options" :key="k" @click="choose(k)">
+          <button v-for="(k, n) in frame.options" :key="k" :disabled="busy" @click="choose(k)">
             <kbd>{{ n + 1 }}</kbd
-            ><b :style="{ color: arts[k][3] }">{{ arts[k][2] }}</b>
+            ><b aria-hidden="true" :style="{ color: arts[k][3] }">{{ arts[k][2] }}</b>
             <strong
-              >{{ label(k, me.skills[k] + 1) }}
+              ><span>{{ label(k, me.skills[k] + 1) }}</span>
               <em>{{
                 me.skills[k] === 5 ? '进化' : me.skills[k] ? '＋' + (me.skills[k] + 1) : '新'
               }}</em></strong
@@ -273,9 +302,9 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  touch-action: none;
 }
 .arena {
+  --stick-gap: clamp(0px, 10vw - 32px, 28px);
   font-family: var(--sans);
   pointer-events: none;
   background: #09222c;
@@ -283,20 +312,18 @@ onBeforeUnmount(() => {
 .field canvas {
   display: block;
 }
+.pad {
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
 .pad,
 .arena button {
   pointer-events: auto;
 }
-.playing .tools,
-.exit {
-  top: 16px;
-  right: 20px;
+.playing .tools {
+  top: max(16px, var(--safe-top));
+  right: max(20px, var(--safe-right));
   gap: 8px;
-}
-.exit {
-  position: absolute;
-  right: 120px;
-  z-index: 1;
 }
 .playing .disc {
   width: 42px;
@@ -465,15 +492,19 @@ onBeforeUnmount(() => {
 }
 .stick {
   position: absolute;
+  left: calc(var(--safe-left) + var(--stick-gap));
+  bottom: calc(var(--safe-bottom) + clamp(14px, 6dvh, 48px));
   width: 118px;
   height: 118px;
   border-radius: 50%;
   background: #05212b61;
   border: 2px solid #ffebc884;
-  left: 90px;
-  top: calc(100% - 100px);
   place-items: center;
-  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.rightStick .stick {
+  left: auto;
+  right: calc(var(--safe-right) + var(--stick-gap));
 }
 .stick.dragging {
   display: grid;
@@ -484,6 +515,7 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   border: 2px solid #ffdc94b0;
   background: #d3be8e60;
+  transform: var(--knob, none);
 }
 .known {
   position: absolute;
@@ -541,6 +573,9 @@ onBeforeUnmount(() => {
   padding: 7px 0 7px 12px;
   border-left: 1px solid #f3d48966;
 }
+.pickDetails {
+  display: none;
+}
 .pickRow {
   display: flex;
   gap: 12px;
@@ -561,9 +596,11 @@ onBeforeUnmount(() => {
   border: 1px solid var(--gold);
   border-radius: 5px;
 }
-.pickRow button:hover {
-  background: #21505a;
-  transform: translateY(-3px);
+@media (hover: hover) {
+  .pickRow button:hover {
+    background: #21505a;
+    transform: translateY(-3px);
+  }
 }
 .pickRow b {
   grid-row: span 2;
@@ -578,7 +615,7 @@ onBeforeUnmount(() => {
   font: 12px var(--sans);
   color: #82e5ba;
 }
-.pickRow span {
+.pickRow button > span {
   font-size: 12px;
   line-height: 1.45;
   color: #c2d5d5;
@@ -604,9 +641,20 @@ button.upgrade {
   white-space: nowrap;
   transform: translateX(-50%) !important;
 }
-@media (pointer: coarse), (max-width: 760px) {
-  .stick {
+@media (pointer: coarse), (max-width: 900px), (max-height: 540px) {
+  .arena {
+    --pick-left: auto;
+    --pick-right: var(--safe-right);
+    --pick-align: flex-end;
+  }
+  .arena.rightStick {
+    --pick-left: var(--safe-left);
+    --pick-right: auto;
+    --pick-align: flex-start;
+  }
+  .stick:not(.dragging) {
     display: grid;
+    opacity: 0.7;
   }
   .kb,
   .pickRow kbd {
@@ -615,40 +663,78 @@ button.upgrade {
   .touch {
     display: block;
   }
-  .known {
-    left: auto;
-    right: 15px;
+  .known,
+  .cards,
+  button.upgrade {
+    left: var(--pick-left);
+    right: var(--pick-right);
+    bottom: var(--safe-bottom);
     transform: none;
+  }
+  .known {
     gap: 4px;
-    width: 190px;
+    width: min(186px, 54vw);
     flex-wrap: wrap;
-    justify-content: flex-end;
+    justify-content: var(--pick-align);
   }
   .known div {
-    height: 33px;
-    width: 33px;
+    width: min(9.6vw, 33px);
+    height: auto;
+    aspect-ratio: 1;
     font-size: 16px;
   }
   .known small {
     font-size: 10px;
   }
+  button.upgrade {
+    bottom: calc(var(--safe-bottom) + 82px);
+    min-height: 46px;
+    padding: 8px 13px;
+    gap: 5px;
+    border-color: var(--gold);
+    background: linear-gradient(#245958, #092a36);
+    font-size: 15px;
+    transform: none !important;
+  }
   .cards {
-    bottom: auto;
-    top: 20%;
-    left: auto;
-    right: 10px;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 5px;
+    width: min(270px, 62vw, 100% - var(--safe-left) - var(--safe-right) - 126px - var(--stick-gap));
+    max-height: min(45dvh, 380px);
+  }
+  .cards button,
+  button.upgrade {
+    touch-action: none;
+    -webkit-touch-callout: none;
+  }
+  .cards button:not(:disabled):active {
     transform: none;
+    filter: brightness(1.35);
   }
   .pickRow {
     flex-direction: column;
-    gap: 5px;
-    align-items: end;
+    gap: 6px;
+  }
+  .details .pickRow {
+    pointer-events: auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .details .pickRow,
+  .details .pickRow button {
+    touch-action: pan-y;
   }
   .pickRow button {
-    width: 210px;
-    padding: 10px;
-    gap: 3px 7px;
-    grid-template-columns: 32px 1fr;
+    flex-shrink: 0;
+    width: 100%;
+    min-height: 44px;
+    padding: 8px;
+    gap: 2px 8px;
+    grid-template-columns: 32px minmax(0, 1fr);
+    border-color: #ebcb88bd;
+    box-shadow: inset 0 0 0 3px #081d24;
   }
   .pickRow b {
     width: 32px;
@@ -656,50 +742,125 @@ button.upgrade {
     font-size: 17px;
   }
   .pickRow strong {
-    font-size: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 15px;
+    line-height: 1.3;
   }
-  .pickRow span {
-    font-size: 11px;
+  .pickRow strong em {
+    padding: 1px 5px;
+    background: #093034;
+    border: 1px solid #82e5ba66;
+    border-radius: 4px;
+  }
+  .pickRow button > span {
+    font-size: 12px;
+    line-height: 1.35;
+    color: #e2efeb;
   }
   .pickHead {
-    margin-right: 0;
+    align-self: var(--pick-align);
+    margin: 0;
+    padding: 0 0 0 8px;
+    gap: 3px;
     font-size: 13px;
+    white-space: nowrap;
+    background: #051b28ce;
+  }
+  .pickHead > svg {
+    display: none;
+  }
+  .pickHead .pickDetails {
+    display: flex;
+    margin-left: 4px;
+  }
+  .pickHead button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 7px;
+    gap: 2px;
+    color: var(--ivory);
+  }
+  .cards.compact {
+    max-width: 232px;
+  }
+  .compact .pickRow {
+    flex-direction: row;
+    justify-content: var(--pick-align);
+    gap: 5px;
+  }
+  .compact .pickRow button {
+    width: calc((100% - 10px) / 3);
+    height: 64px;
+    padding: 0;
+    grid-template-columns: auto auto;
+    grid-template-rows: 26px auto;
+    place-content: center;
+    justify-items: center;
+    gap: 3px;
+    text-align: center;
+    background: linear-gradient(150deg, #185158ef, #071d29ed);
+    box-shadow: inset 0 0 0 2px #081d24;
+  }
+  .compact .pickRow b {
+    display: grid;
+    grid-row: 1;
+    width: 24px;
+    height: 24px;
+    font-size: 15px;
+    border-color: currentColor;
+  }
+  .compact .pickRow strong {
+    display: contents;
+    font-size: clamp(12px, 3.6vw, 15px);
+    line-height: 18px;
+    white-space: nowrap;
+  }
+  .compact .pickRow strong span {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .compact .pickRow strong em {
+    grid-row: 1;
+    border: 0;
+    padding: 0;
+    background: none;
+    font-weight: bold;
+  }
+  .compact .pickRow button > span {
+    display: none;
   }
   .notice {
     bottom: auto;
-    top: 27%;
+    top: max(27%, calc(var(--safe-top) + 144px));
+    transform: translateX(-50%);
     font-size: 13px;
     gap: 5px;
     padding: 6px 10px;
   }
-}
-@media (max-width: 800px), (max-height: 540px) {
   .objective {
-    top: 48px;
-    font-size: 11px;
+    top: calc(var(--safe-top) + 40px);
+    font-size: 12px;
     padding: 4px 7px;
   }
-  .playing .tools,
-  .exit {
-    top: 10px;
-    right: 9px;
-    gap: 5px;
+  .playing .tools {
+    top: var(--safe-top);
+    right: var(--safe-right);
+    gap: 6px;
   }
   .playing .disc {
-    width: 33px;
-    height: 33px;
+    width: 44px;
+    height: 44px;
   }
   .playing .disc svg {
-    width: 16px;
-    height: 16px;
-  }
-  .playing .exit {
-    right: 85px;
+    width: 19px;
+    height: 19px;
   }
   .timer {
     gap: 8px;
     padding: 2px 8px;
-    top: 10px;
+    top: var(--safe-top);
   }
   .timer strong {
     font-size: 18px;
@@ -708,10 +869,13 @@ button.upgrade {
     font-size: 11px;
   }
   .hud {
-    top: 9px;
-    left: 9px;
-    font-size: 11px;
-    width: 162px;
+    top: var(--safe-top);
+    left: var(--safe-left);
+    font-size: 12px;
+    width: min(174px, 100% - var(--safe-left) - var(--safe-right) - 152px);
+  }
+  .who span {
+    flex-shrink: 0;
   }
   .vitals {
     padding: 6px;
@@ -721,7 +885,7 @@ button.upgrade {
     display: none;
   }
   .meter span {
-    font-size: 9px;
+    font-size: 10px;
   }
   .health {
     height: 12px;
@@ -730,7 +894,7 @@ button.upgrade {
     height: 6px;
   }
   .team {
-    font-size: 10px;
+    font-size: 11px;
     gap: 4px;
     padding: 3px 6px;
     margin-top: 2px;
@@ -738,82 +902,103 @@ button.upgrade {
   .team b {
     max-width: 76px;
   }
+  .team span {
+    white-space: nowrap;
+  }
   .boss {
-    top: 48px;
-    font-size: 11px;
+    top: calc(var(--safe-top) + 40px);
+    font-size: 12px;
     padding: 4px;
     gap: 2px;
   }
 }
-@media (max-width: 620px) and (orientation: portrait) {
+@media (max-width: 540px) and (orientation: portrait) {
   .objective {
-    top: 138px;
-    font-size: 12px;
+    top: calc(var(--safe-top) + 130px);
   }
   .timer {
-    left: unset;
-    right: 9px;
-    top: 51px;
+    left: auto;
+    right: var(--safe-right);
+    top: calc(var(--safe-top) + 50px);
     transform: none;
   }
   .timer span:first-child {
     display: none;
   }
   .boss {
-    top: 90px;
-    right: 9px;
+    top: calc(var(--safe-top) + 89px);
+    right: var(--safe-right);
+    width: 136px;
     left: auto;
     transform: none;
   }
+}
+@media (orientation: landscape) and (pointer: coarse), (orientation: landscape) and (max-height: 540px),
+  (orientation: landscape) and (max-width: 900px) {
   .cards {
-    bottom: max(12px, env(safe-area-inset-bottom));
-    top: auto;
-    right: 8px;
-    left: 8px;
+    width: clamp(204px, 32vw, 270px);
+    max-height: calc(100% - var(--safe-top) - var(--safe-bottom) - 54px);
   }
-  .pickRow {
-    flex-direction: row;
-    align-items: stretch;
-    justify-content: center;
+  .notice {
+    top: calc(var(--safe-top) + 80px);
   }
-  .pickRow button {
-    display: flex;
-    flex-flow: column;
-    justify-content: flex-start;
-    text-align: center;
-    width: 32%;
-    padding: 8px 5px;
+  .rightStick .hud {
+    left: auto;
+    right: var(--safe-right);
   }
-  .pickHead {
-    margin: auto auto 5px;
-  }
-  .pickRow span {
-    font-size: 10px;
-  }
-  .combos {
-    justify-content: center;
-  }
-  .stick {
-    top: calc(100% - 125px);
-    left: 76px;
-  }
-  .arena:has(.cards) .stick:not(.dragging) {
-    top: calc(100% - 260px);
+  .playing:has(.rightStick) .tools {
+    left: var(--safe-left);
+    right: auto;
   }
 }
-@media (max-height: 480px) and (orientation: landscape) {
-  .cards {
-    top: 48px;
+@media (max-width: 700px) and (orientation: landscape) {
+  .hud {
+    width: 154px;
+  }
+  .objective span {
+    display: none;
+  }
+  .objective {
+    font-size: 11px;
+  }
+  .objective ~ .cards {
+    max-height: calc(100% - var(--safe-top) - var(--safe-bottom) - 70px);
+  }
+}
+@media (max-width: 540px) and (orientation: landscape) {
+  .timer span:first-child {
+    display: none;
+  }
+}
+@media (max-height: 400px), (max-width: 360px) {
+  .pickRow {
+    gap: 4px;
   }
   .pickRow button {
-    padding: 5px 8px;
-  }
-  .pickHead {
-    padding: 0 8px;
+    padding: 4px 7px;
+    grid-template-columns: 1fr;
+    row-gap: 0;
   }
   .pickRow b {
-    height: 26px;
-    width: 26px;
+    display: none;
+  }
+  .pickRow strong {
+    font-size: 14px;
+    line-height: 18px;
+  }
+  .pickRow strong em {
+    padding-block: 0;
+    line-height: 16px;
+  }
+  .pickRow button > span {
+    line-height: 1.25;
+  }
+  .combos {
+    display: inline;
+  }
+  .pickRow .combos em {
+    margin-left: 4px;
+    line-height: inherit;
   }
 }
 </style>

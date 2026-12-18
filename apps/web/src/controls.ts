@@ -1,15 +1,23 @@
 import type { Pt } from '../../../packages/protocol'
 
 export const stickRadius = 36
+const deadZone = 3
 
-export function dragStick(base: Pt, x: number, y: number) {
+export function stickOrigin(x: number, y: number, bounds: Pt & { width: number; height: number }) {
+  const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+  const radius = Math.min(bounds.width, bounds.height) / 2
+  // 按在摇杆内可直接推向目标方向，空白处则从落指点开始拖动。
+  return Math.hypot(x - center.x, y - center.y) <= radius ? center : { x, y }
+}
+
+export function dragStick(base: Readonly<Pt>, x: number, y: number): Pt {
   const dx = x - base.x
   const dy = y - base.y
-  const scale = Math.max(stickRadius, Math.hypot(dx, dy))
-  const joy = { x: dx / scale, y: dy / scale }
-  // 指尖超出摇杆半径时，底座跟随，回拨距离不再受之前拖了多远影响。
-  if (scale > stickRadius) base = { x: x - joy.x * stickRadius, y: y - joy.y * stickRadius }
-  return { base, joy }
+  const distance = Math.hypot(dx, dy)
+  // 只限制内圈行程。拖出外圈后仍以同一个中心计算方向。
+  if (distance <= deadZone) return { x: 0, y: 0 }
+  const strength = Math.min((distance - deadZone) / (stickRadius - 2 * deadZone), distance / stickRadius, 1)
+  return { x: (dx / distance) * strength, y: (dy / distance) * strength }
 }
 
 export function direction(down: Set<string>, joy: Pt) {

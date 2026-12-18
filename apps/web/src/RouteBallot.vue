@@ -85,14 +85,17 @@ function vote(choice: Branch) {
   position: absolute;
   inset: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
+  padding: calc(var(--safe-top) + 52px) var(--safe-right) var(--safe-bottom) var(--safe-left);
   background: #02141cc2;
   pointer-events: auto;
 }
 .route {
-  width: min(560px, 94vw);
-  max-height: calc(100dvh - 122px);
+  width: min(560px, 94vw, 100%);
+  max-height: 100%;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 25px 30px;
   background: radial-gradient(ellipse at top, #15454c, #061d29 80%);
   border: 1px solid var(--line);
@@ -217,7 +220,6 @@ small {
   .route {
     padding: 12px 18px;
     font-size: 12px;
-    max-height: calc(100dvh - 96px);
   }
   ol,
   p,
