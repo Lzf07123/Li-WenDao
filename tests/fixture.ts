@@ -27,7 +27,7 @@ export function mixedParty() {
   return team
 }
 
-export function playToEnd(g: Battle, prefer?: Art) {
+export function playToEnd(g: Battle, prefer?: Art, route: 'trial' | 'supply' = 'trial') {
   const limit = g.realm ? 30 * 60 : DURATION
   for (let i = 0; i < limit * RATE && !g.result; i++) {
     const boss = g.enemies.find((e) => e.kind === 4)
@@ -35,7 +35,10 @@ export function playToEnd(g: Battle, prefer?: Art) {
     const r = g.realm
     for (const p of g.heroes) {
       if (r && !r.node) {
-        const choice = r.choices.includes('trial') ? 'trial' : r.choices[0]
+        const choice =
+          route === 'supply'
+            ? r.choices.find((k) => k === 'merchant' || k === 'encounter' || k === 'rest')!
+            : r.choices.includes('trial') ? 'trial' : r.choices[0]
         g.vote(p, { battle: g.id, round: r.round, choice })
         continue
       }

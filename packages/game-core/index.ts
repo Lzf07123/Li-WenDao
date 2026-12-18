@@ -568,7 +568,7 @@ export class Battle {
       reason,
       at: new Date().toISOString(),
       seconds: Math.floor(this.time),
-      ...(this.realm && { realm: { seed: this.realm.seed, path: [...this.realm.path] } }),
+      ...(this.realm && { realm: this.realm.journey(this.ticks, won) }),
       team: this.heroes.map((p) => ({
         ...stats(p),
         reactions: p.reactions.map((r) => ({ ...r })),
@@ -614,9 +614,9 @@ export class Battle {
     const r = this.realm
     if (r && !r.node) {
       if (!this.heroes.some((h) => h.hp && !h.departed)) return this.end(false, '全队倒下')
-      const choice = r.resolve(this.ticks, this.heroes, host)
-      if (choice) {
-        r.enter(choice, this.ticks)
+      const decision = r.resolve(this.ticks, this.heroes, host)
+      if (decision) {
+        r.enter(decision, this.ticks)
         r.grant(this.heroes)
         if (r.path.length === 1) this.opening()
         r.capture(this.heroes)

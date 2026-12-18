@@ -34,6 +34,7 @@
 - npm workspaces 共用根目录的 `package-lock.json`。通过 npm 更新依赖和锁文件，不提交 `node_modules/`、构建输出、截图、数据库备份或 `.env`。
 - 服务端裁定移动、伤害、升级和结算。战斗核心保持独立，不引入 Vue、Phaser、网络或数据库依赖。用 `RATE` 驱动固定步长，通过 `Battle` 注入随机源，便于固定种子复测。
 - 秘境路线和战斗使用独立随机序列。全程复用同一局和递增的逻辑步，投票按对局 ID、轮号和当前候选校验。修改选路时核对 [RouteBallot.vue](apps/web/src/RouteBallot.vue)、房主移交、超时、断线撤票和单人阵眼要求。用 `npm run test:balance -- --realm` 复测 24 局，用 `npm run test:load -- --realm` 测试阵眼试炼负载。
+- [秘境统计](packages/game-core/realm-stats.ts)供历练记录与平衡复测共用。按对局汇总，跳过缺少分层数据的旧战绩。用 `npm run test:balance -- --longhu` 对照龙虎山单人两条路线与两种选牌策略，共 48 局。
 - 增删功法时同步检查 `game-config` 的 `active`、`passive` 和 `traits`，当前显式列出七种主动功法。验证升级候选、主动功法上限、进化条件和图鉴分类。调整 `reactions` 时核对印记时限、同目标冷却、触发顺序和 [ReactionSummary.vue](apps/web/src/ReactionSummary.vue) 的贡献明细。联动伤害不能再次触发联动。
 - 当前逻辑更新为 30 Hz，每两步发送一次快照。`shared()` 只构造公共数据，`frame()` 按玩家附加 `drops`、`options`、`ticket`、输入流 `stream` 和可选的移动确认 `input`。同一步只采用最新方向，执行后才确认 `seq`。输入时间只用于本人画面预测，保留旧网页的 `at` 兼容路径。选功法时校验本人候选项和票号，拒绝重复选择。
 - 改 Socket.IO 事件时一起核对 `Requests`、`Notices`、服务端 `sock.use` 的参数数量与回调校验、事件处理函数和客户端调用。新增无载荷请求要检查 `noPayload` 列表。长轮询补发 `POST /api/input` 与 `player:input` 共用连接限频与序号校验。访客密钥 `auth.key` 和补发凭证 `inputToken` 不进日志、链接或广播。

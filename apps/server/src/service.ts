@@ -413,7 +413,13 @@ export function service(store: Store, graceMs = GRACE * 1000) {
         s.phase = 'end'
         const result = g.result
         app.log.info(
-          { battleId: result.id, version: RULESET_VERSION, won: result.won, seconds: result.seconds },
+          {
+            battleId: result.id,
+            version: RULESET_VERSION,
+            won: result.won,
+            seconds: result.seconds,
+            ...(result.realm && { sects: result.team.map((p) => p.sect), floors: result.realm.floors })
+          },
           'battle ended'
         )
         writeFor(

@@ -9,7 +9,7 @@ import {
   type Branch,
   type RealmNode
 } from '../game-config'
-import type { Body, RealmFrame, RouteVote } from '../protocol'
+import type { Body, FloorReport, Journey, RealmFrame, RouteDecision, RouteVote } from '../protocol'
 
 // 路线和战斗各用一条随机序列，击杀、抽牌和投票耗时都不会改变下一层的岔路。
 export function seeded(seed: number) {
@@ -35,6 +35,7 @@ function floorPlan(random: () => number) {
 
 export class Expedition {
   readonly path: RealmNode[] = []
+  private readonly floors: FloorReport[] = []
   private readonly votes = new Map<string, Branch>()
   private readonly random: () => number
   plan: ReturnType<typeof floorPlan>
@@ -88,10 +89,16 @@ export class Expedition {
     if (tick < this.deadline && (!online.length || ballots.includes(undefined))) return
     const [left, right] = this.choices
     const diff = ballots.reduce((n, b) => n + (b === left ? 1 : b === right ? -1 : 0), 0)
-    if (diff) return diff > 0 ? left : right
-    return ballots[online.findIndex((p) => p.id === host)] ?? left
+    const castingVote = ballots[online.findIndex((p) => p.id === host)]
+    const choice = diff ? (diff > 0 ? left : right) : (castingVote ?? left)
+    return { choice, other: choice === left ? right : left, automatic: !diff && !castingVote }
   }
-  enter(node: RealmNode, tick: number) {
+  enter(decision: RouteDecision | 'guardian', tick: number) {
+    const node = decision === 'guardian' ? decision : decision.choice
+    if (decision !== 'guardian') {
+      if (this.step === 1) this.floors.push({ routes: [] })
+      this.floors[this.floor - 1].routes.push(decision)
+    }
     this.node = node
     this.path.push(node)
     this.votes.clear()
@@ -125,7 +132,19 @@ export class Expedition {
       this.bonus = shield ? '金钟护身 15 秒 · 突破一次' : '灵泉恢复 60 气血 · 突破一次'
     }
   }
+  // 换场前和整局结算时各结清当前节点。投票中团灭不重复计算上一层守关。
+  private finishNode(tick: number, cleared: boolean) {
+    if (!this.node) return
+    const floor = this.floors[this.floor - 1]
+    if (this.node === 'trial') floor.sealed = this.sealed
+    if (this.node === 'guardian') floor.guardian = { seconds: (tick - this.started) / RATE, cleared }
+  }
+  journey(tick: number, won: boolean): Journey {
+    this.finishNode(tick, won)
+    return { seed: this.seed, path: [...this.path], floors: structuredClone(this.floors) }
+  }
   advance(tick: number) {
+    this.finishNode(tick, true)
     if (this.node === 'normal') this.stones++
     if (this.node === 'elite') this.stones += 2
     if (this.node === 'guardian') {
