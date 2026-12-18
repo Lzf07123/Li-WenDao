@@ -22,6 +22,11 @@ beforeAll(async () => {
       '{"id":"legacy","name":"故人","slot":0,"lv":22,"kills":123,"saves":0,"taken":78,"damage":30000,"skills":{"sword":5}}');
   `)
   await migrate('20261214000000_account')
+  await memory.exec(`
+    INSERT INTO "Cultivator" ("id","name") VALUES ('bound','旧道友');
+    INSERT INTO "Account" ("playerId","keyHash") VALUES ('bound','existing');
+  `)
+  await migrate('20261218000000_account_preferences')
   await server.start()
   db = database(`postgresql://postgres@${server.getServerConn()}/postgres`)
   await db.ping()
@@ -52,6 +57,23 @@ it('binds a legacy guest in place and retries without reissuing achievements or 
   expect(await db.profile('legacy')).toEqual({ bound: true, achievements })
   expect(await db.history('legacy')).toEqual(before)
   expect(await db.history('different')).toEqual([])
+})
+
+it('旧账号可新增配装，新账号重试绑定不覆盖已同步内容，战绩仍独立保存', async () => {
+  expect(await db.profile('bound')).toEqual({ bound: true, achievements: [] })
+  const preferences = { name: '鹤', sect: 'baihua', relic: null } as const
+  await db.sync('bound', preferences)
+  expect(await db.resolveAccount('existing')).toBe('bound')
+  expect((await db.profile('bound')).preferences).toEqual(preferences)
+  expect(await db.bind('new', 'new-key', preferences)).toBe(true)
+  expect((await db.profile('new')).preferences).toEqual(preferences)
+  const changed = { name: '雷', sect: 'longhu', relic: null } as const
+  await db.sync('new', changed)
+  expect(await db.bind('new', 'new-key', preferences)).toBe(true)
+  expect((await db.profile('new')).preferences).toEqual(changed)
+  expect((await db.profile('bound')).preferences).toEqual(preferences)
+  await expect(db.sync('guest', changed)).rejects.toMatchObject({ code: 'P2025' })
+  expect(await db.history('new')).toEqual([])
 })
 
 it('preserves reaction damage and teammate credit on replayed saves and both history pages', async () => {

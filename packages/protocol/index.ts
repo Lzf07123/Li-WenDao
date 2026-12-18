@@ -5,9 +5,17 @@ export type Input = Pt &
 export type PollingInput = { token: string; input: Extract<Input, { seq: number }> }
 export type InputAck = { tick: number } & ({ seq: number; at?: never } | { at: number; seq?: never })
 export type Member = Loadout & { id: string; name: string; slot: number; online: boolean; ready: boolean }
+export type Preferences = Loadout & { name: string }
+export type Visibility = 'private' | 'public'
+export type RoomPreview = { hostName: string; size: number; mode: GameMode; seed?: number }
+export type Listing = RoomPreview & { listing: string }
+export type RoomSetup = { name: string; mode?: GameMode; seed?: number } & Partial<Loadout>
+export type JoinTarget = { code: string } | { listing: string } | { invite: string }
 export type Room = {
   code: string
   host: string
+  visibility: Visibility
+  invite?: string
   phase: 'lobby' | 'play' | 'end'
   members: Member[]
   mode: GameMode
@@ -38,7 +46,7 @@ export type RealmFrame = {
   trial?: { required: number; occupied: boolean[]; held: number }
   bonus?: string
 }
-export type Profile = { bound: boolean; achievements: Achievement[] }
+export type Profile = { bound: boolean; achievements: Achievement[]; preferences?: Preferences }
 export type Levels = Record<Art, number>
 export type ReactionStat = { kind: Reaction; assist: string | null; count: number; damage: number }
 export type Stats = Pick<Member, 'id' | 'name' | 'slot' | 'sect' | 'relic'> & {
@@ -108,12 +116,15 @@ export type Frame = {
 }
 export type Reply = (error?: string) => void
 export interface Requests {
-  'account:bind': (args: { key: string }, ack: Reply) => void
-  'room:create': (
-    args: { name: string; solo?: boolean; mode?: GameMode; seed?: number } & Partial<Loadout>,
-    ack: Reply
-  ) => void
-  'room:join': (args: { code: string; name: string } & Partial<Loadout>, ack: Reply) => void
+  'account:bind': (args: { key: string; preferences?: Preferences }, ack: Reply) => void
+  'account:sync': (args: Preferences, ack: Reply) => void
+  'room:create': (args: RoomSetup & { solo?: boolean; visibility?: Visibility }, ack: Reply) => void
+  'room:list': (mode: GameMode, ack: (rooms: Listing[]) => void) => void
+  'room:match': (args: RoomSetup, ack: Reply) => void
+  'room:visibility': (visibility: Visibility, ack: Reply) => void
+  'room:invite': (enabled: boolean, ack: Reply) => void
+  'room:preview': (invite: string, ack: (preview: RoomPreview | null) => void) => void
+  'room:join': (args: { name: string } & Partial<Loadout> & JoinTarget, ack: Reply) => void
   'room:loadout': (args: Loadout, ack: Reply) => void
   'room:leave': (ack: Reply) => void
   'room:ready': (ready: boolean, ack: Reply) => void

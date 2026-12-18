@@ -11,6 +11,7 @@ import {
   RATE,
   relics,
   RULESET_VERSION,
+  type GameMode,
   type Loadout
 } from '../../../packages/game-config'
 import type {
@@ -18,11 +19,15 @@ import type {
   Input,
   Notices,
   PollingInput,
+  Preferences,
   Profile,
   Reply,
   Requests,
   Result,
-  Room
+  Room,
+  RoomPreview,
+  RoomSetup,
+  Visibility
 } from '../../../packages/protocol'
 
 interface Store {
@@ -30,13 +35,23 @@ interface Store {
   save(result: Result): Promise<void>
   history(id: string): Promise<Result[]>
   profile(id: string): Promise<Profile>
-  bind(id: string, hash: string): Promise<boolean>
+  bind(id: string, hash: string, preferences?: Preferences): Promise<boolean>
+  sync(id: string, preferences: Preferences): Promise<void>
   resolveAccount(hash: string): Promise<string | undefined>
 }
 type Identity = { id: string; profile: Profile }
 type Peer = Socket<Requests, Notices, {}, Identity>
-type Session = Room & { game?: Battle }
+type Session = Room & { game?: Battle; listing?: string }
 type Client = { peer?: Peer; room?: Session; timer?: NodeJS.Timeout; lastInput?: number; snapshot?: Frame }
+const lobbyRequests = new Set([
+  'room:create',
+  'room:match',
+  'room:join',
+  'room:preview',
+  'room:list',
+  'room:loadout',
+  'account:sync'
+])
 const validKey = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{48}$/.test(v)
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 const accountHash = (key: string) => digest('account:' + key)
@@ -54,6 +69,23 @@ const cleanName = (v: unknown) =>
         .slice(0, 10)
         .join('')
     : ''
+
+function preferences(req: Preferences, profile: Profile): Preferences | string {
+  const name = cleanName(req?.name)
+  if (!name || req.sect === undefined || req.relic === undefined) return '请确认道号、门派和法宝'
+  const choice = loadout(req, profile)
+  return typeof choice === 'string' ? choice : { name, ...choice }
+}
+
+function preview(s: Session): RoomPreview {
+  const { mode, seed, members } = s
+  return { mode, seed, hostName: members.find((m) => m.id === s.host)!.name, size: members.length }
+}
+
+function available(s: Session) {
+  return s.phase === 'lobby' && s.members.length < 4 && s.members.every((m) => m.online)
+}
+
 export function service(store: Store, graceMs = GRACE * 1000) {
   const app = Fastify({
     logger: process.env.NODE_ENV !== 'test',
@@ -98,15 +130,34 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     return reply.code(204).send()
   })
 
+  function publicRooms(mode: GameMode) {
+    return [...rooms.values()]
+      .filter((s): s is Session & { listing: string } => s.mode === mode && !!s.listing && available(s))
+      .sort((a, b) => b.members.length - a.members.length)
+  }
+  function invitedRoom(invite: string) {
+    if (typeof invite !== 'string' || !invite) return
+    return [...rooms.values()].find((s) => s.invite === invite && available(s))
+  }
   function broadcast(s: Session) {
-    const { code, host, phase, members, mode, seed } = s
-    for (const m of members)
-      clients.get(m.id)?.peer?.emit('room:state', { code, host, phase, members, mode, seed })
+    const { code, host, phase, members, mode, seed, visibility } = s
+    // 大厅条目只在这一段公开招募期间有效，不能用旧条目加入转私或再战的房间。
+    if (visibility === 'public' && available(s)) s.listing ??= randomUUID()
+    else s.listing = undefined
+    const state = { code, host, phase, members, mode, seed, visibility }
+    for (const m of members) {
+      const own = m.id === host && s.invite ? { ...state, invite: s.invite } : state
+      clients.get(m.id)?.peer?.emit('room:state', own)
+    }
   }
   function ensureHost(s: Session) {
     const host =
       s.members.find((m) => m.id === s.host && m.online) ?? s.members.find((m) => m.online) ?? s.members[0]
     if (!host) return
+    if (s.host !== host.id || !host.online) {
+      s.invite = undefined
+      s.listing = undefined
+    }
     s.host = host.id
     if (host.online && s.phase === 'lobby') host.ready = true
   }
@@ -137,6 +188,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     }
   }
   function start(s: Session) {
+    s.invite = undefined
     s.phase = 'play'
     const seed = s.mode === 'realm' ? (s.seed ?? randomInt(0x100000000)) : undefined
     s.game = new Battle(randomUUID(), s.members, undefined, seed)
@@ -159,12 +211,6 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       clients.get(id)!.lastInput = undefined
     }
     ensureHost(s)
-    broadcast(s)
-  }
-  function attach(c: Client, id: string, s: Session, name: string, choice: Loadout) {
-    const slot = [0, 1, 2, 3].find((i) => s.members.every((m) => m.slot !== i))!
-    s.members.push({ id, name, slot, ready: id === s.host, online: true, ...choice })
-    c.room = s
     broadcast(s)
   }
   io.use(async (sock, next) => {
@@ -199,10 +245,12 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     clearTimeout(c.timer)
     c.peer = sock
     let window = Date.now(),
-      events = 0
+      events = 0,
+      lobbyEvents = 0
     function takeEvent() {
       if (Date.now() - window > 1000) {
         events = 0
+        lobbyEvents = 0
         window = Date.now()
       }
       return ++events <= 100
@@ -249,18 +297,32 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       if (!takeEvent()) return
       const noPayload = ['room:leave', 'game:start', 'game:again', 'history'].includes(event)
       if (args.length !== (event === 'player:input' || noPayload ? 1 : 2)) return
-      if (event !== 'player:input' && typeof args.at(-1) !== 'function') return
+      const ack = args.at(-1)
+      if (event !== 'player:input' && typeof ack !== 'function') return
+      if (lobbyRequests.has(event) && ++lobbyEvents > 10) {
+        if (event === 'room:list') ack([])
+        else if (event === 'room:preview') ack(null)
+        else ack('操作过于频繁，请稍后再试')
+        return
+      }
       next()
     })
     let binding = false
     sock.on('account:bind', (req, ack) => {
       if (c.room || binding) return ack('请返回主菜单后再绑定')
       if (!validKey(req?.key)) return ack('账号密钥格式无效')
+      const initial =
+        req.preferences === undefined ? undefined : preferences(req.preferences, sock.data.profile)
+      if (typeof initial === 'string') return ack(initial)
       binding = true
       writeFor([id], async () => {
         try {
-          if (!(await store.bind(id, accountHash(req.key)))) return ack('账号已绑定，无法更换密钥')
-          sock.data.profile.bound = true
+          if (!(await store.bind(id, accountHash(req.key), initial)))
+            return ack('账号已绑定，无法更换密钥')
+          if (!sock.data.profile.bound) {
+            sock.data.profile.bound = true
+            if (initial) sock.data.profile.preferences = initial
+          }
           sock.emit('profile', sock.data.profile)
           ack()
         } catch {
@@ -270,7 +332,38 @@ export function service(store: Store, graceMs = GRACE * 1000) {
         }
       })
     })
-    sock.on('room:create', (req, ack) => {
+    function sync({ name, sect, relic }: Preferences, ack?: Reply) {
+      if (!sock.data.profile.bound) return
+      const value = { name, sect, relic }
+      writeFor([id], async () => {
+        const saved = sock.data.profile.preferences
+        if (saved?.name === name && saved.sect === sect && saved.relic === relic) return ack?.()
+        try {
+          await store.sync(id, value)
+          sock.data.profile.preferences = value
+          sock.emit('profile', sock.data.profile)
+          ack?.()
+        } catch {
+          const message = '道号和配装同步失败，请在修行账号中重试'
+          if (ack) ack(message)
+          else sock.emit('notice', message)
+        }
+      })
+    }
+    sock.on('account:sync', (req, ack) => {
+      if (c.room || binding || !sock.data.profile.bound) return ack('请在主菜单登录账号后再同步')
+      const next = preferences(req, sock.data.profile)
+      if (typeof next === 'string') return ack(next)
+      sync(next, ack)
+    })
+    function attach(s: Session, name: string, choice: Loadout) {
+      const slot = [0, 1, 2, 3].find((i) => s.members.every((m) => m.slot !== i))!
+      s.members.push({ id, name, slot, ready: id === s.host, online: true, ...choice })
+      c.room = s
+      broadcast(s)
+      sync({ name, ...choice })
+    }
+    function createOrMatch(req: RoomSetup, action: Visibility | 'solo' | 'match', ack: Reply) {
       const name = cleanName(req?.name)
       if (!name || c.room || binding) return ack('请先输入道号并退出已有房间')
       const { mode = 'quick', seed } = req
@@ -278,25 +371,77 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       if (seed !== undefined && (mode !== 'realm' || !isSeed(seed))) return ack('秘境种子无效')
       const choice = loadout(req, sock.data.profile)
       if (typeof choice === 'string') return ack(choice)
+      if (action === 'match') {
+        const target = publicRooms(mode).find((s) => s.seed === seed)
+        if (target) {
+          attach(target, name, choice)
+          return ack()
+        }
+      }
       let code: string
       do code = String(randomInt(100000, 1000000))
       while (rooms.has(code))
-      const s: Session = { code, phase: 'lobby', host: id, members: [], mode, seed }
+      const visibility = action === 'match' || action === 'public' ? 'public' : 'private'
+      const s: Session = { code, phase: 'lobby', host: id, members: [], mode, seed, visibility }
       rooms.set(code, s)
-      attach(c, id, s, name, choice)
-      if (req.solo === true) start(s)
+      attach(s, name, choice)
+      if (action === 'solo') start(s)
+      ack()
+    }
+    sock.on('room:create', (req, ack) => {
+      const { visibility = 'private', solo = false } = req ?? {}
+      if (visibility !== 'private' && visibility !== 'public') return ack('请选择房间可见范围')
+      if (typeof solo !== 'boolean' || (solo && visibility !== 'private'))
+        return ack('单人修炼仅限私人房间')
+      createOrMatch(req, solo ? 'solo' : visibility, ack)
+    })
+    sock.on('room:match', (req, ack) => createOrMatch(req, 'match', ack))
+    sock.on('room:list', (mode, ack) => {
+      if (c.room || (mode !== 'quick' && mode !== 'realm')) return ack([])
+      ack(publicRooms(mode).map((s) => ({ ...preview(s), listing: s.listing })))
+    })
+    sock.on('room:visibility', (visibility, ack) => {
+      const s = c.room
+      if (!s || s.phase !== 'lobby' || s.host !== id) return ack('仅房主可在准备阶段切换房间')
+      if (visibility !== 'public' && visibility !== 'private') return ack('请选择房间可见范围')
+      s.visibility = visibility
+      broadcast(s)
       ack()
     })
+    sock.on('room:invite', (enabled, ack) => {
+      const s = c.room
+      if (!s || s.phase !== 'lobby' || s.host !== id) return ack('仅房主可在准备阶段管理邀请')
+      if (typeof enabled !== 'boolean') return ack('邀请设置无效')
+      if (enabled && !available(s)) return ack('房间已满或有道友正在重连')
+      s.invite = enabled ? randomUUID() : undefined
+      broadcast(s)
+      ack()
+    })
+    sock.on('room:preview', (invite, ack) => {
+      const s = invitedRoom(invite)
+      ack(s ? preview(s) : null)
+    })
     sock.on('room:join', (req, ack) => {
-      const s = rooms.get(req?.code),
-        name = cleanName(req?.name)
+      const name = cleanName(req?.name)
       if (!name || c.room || binding) return ack('请先输入道号并退出已有房间')
-      if (!s) return ack('未找到该房间，请确认房间码')
+      if (['code', 'invite', 'listing'].filter((key) => Object.hasOwn(req, key)).length !== 1)
+        return ack('请选择一种入房方式')
+      let s: Session | undefined
+      if ('listing' in req) {
+        s = [...rooms.values()].find((r) => r.listing && r.listing === req.listing && available(r))
+        if (!s) return ack('房间已停止招募，请刷新大厅')
+      } else if ('invite' in req) {
+        s = invitedRoom(req.invite)
+        if (!s) return ack('邀请已失效或房间暂不可加入')
+      } else {
+        s = rooms.get(req.code)
+        if (!s) return ack('未找到该房间，请确认房间码')
+      }
       if (s.phase !== 'lobby') return ack('对局已开始或正在结算')
       if (s.members.length >= 4) return ack('房间已满')
       const choice = loadout(req, sock.data.profile)
       if (typeof choice === 'string') return ack(choice)
-      attach(c, id, s, name, choice)
+      attach(s, name, choice)
       ack()
     })
     sock.on('room:loadout', (req, ack) => {
@@ -310,6 +455,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
         Object.assign(m, choice)
         m.ready = s.host === id
         broadcast(s)
+        sync(m)
       }
       ack()
     })
