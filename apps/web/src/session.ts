@@ -240,6 +240,14 @@ export function listRooms(mode: GameMode) {
 export function previewInvite(invite: string) {
   return socket.timeout(4000).emitWithAck('room:preview', invite)
 }
+export function reportPlayer(report: Parameters<Requests['player:report']>[0]) {
+  return new Promise<string | undefined>((resolve, reject) => {
+    socket.timeout(4000).emit('player:report', report, (err, reason) => {
+      if (err) reject(err)
+      else resolve(reason)
+    })
+  })
+}
 export function send(
   ...args:
     | ['account:bind', Parameters<Requests['account:bind']>[0]]

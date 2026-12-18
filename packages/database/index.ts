@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client'
+import { PrismaClient, type Run } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
 import {
   defaultLoadout,
@@ -8,7 +8,16 @@ import {
   relics,
   type PersonalBest
 } from '../game-config'
-import type { Journey, Preferences, Profile, Result, Stats } from '../protocol'
+import type {
+  Decision,
+  Journey,
+  PlayerReport,
+  Preferences,
+  Profile,
+  ReportItem,
+  Result,
+  Stats
+} from '../protocol'
 
 type ProfileRow = PersonalBest & { bound: boolean; preferences: Preferences | null }
 
@@ -31,6 +40,66 @@ export function database(url: string) {
   return {
     async ping() {
       await client.$queryRaw`SELECT 1`
+    },
+    async track(run: Run) {
+      await client.run.upsert({ where: { id: run.id }, create: run, update: run })
+    },
+    runs(since: Date) {
+      return client.run.findMany({ where: { started: { gte: since } } })
+    },
+    async report(
+      reporterId: string,
+      { battle: battleId, target: targetId, reason }: PlayerReport
+    ): Promise<'created' | 'duplicate' | 'invalid'> {
+      if (reporterId === targetId) return 'invalid'
+      const count = await client.record.count({
+        where: { battleId, playerId: { in: [reporterId, targetId] } }
+      })
+      if (count !== 2) return 'invalid'
+      const inserted = await client.report.createMany({
+        data: { battleId, reporterId, targetId, reason },
+        skipDuplicates: true
+      })
+      return inserted.count ? 'created' : 'duplicate'
+    },
+    pendingReports() {
+      return client.report.count({ where: { decision: null } })
+    },
+    async reports(): Promise<ReportItem[]> {
+      const include = { target: { select: { stats: true } } }
+      const [open, recent] = await client.$transaction([
+        client.report.findMany({ where: { decision: null }, orderBy: { created: 'asc' }, take: 30, include }),
+        client.report.findMany({
+          where: { decision: { not: null } },
+          orderBy: { reviewed: 'desc' },
+          take: 10,
+          include
+        })
+      ])
+      return [...open, ...recent].map((row) => {
+        const { name, slot, kills, saves, left } = readStats(row.target.stats).player
+        return {
+          id: row.id,
+          battle: row.battleId,
+          target: row.targetId,
+          reason: row.reason as PlayerReport['reason'],
+          created: row.created.toISOString(),
+          decision: row.decision as Decision | null,
+          reviewed: row.reviewed?.toISOString() ?? null,
+          name,
+          slot,
+          kills,
+          saves,
+          left: !!left
+        }
+      })
+    },
+    async review(id: string, decision: Decision) {
+      const changed = await client.report.updateMany({
+        where: { id, decision: null },
+        data: { decision, reviewed: new Date() }
+      })
+      return changed.count === 1
     },
     async bind(playerId: string, keyHash: string, preferences?: Preferences) {
       // Promote the existing player in place. Neither a retry nor a competing key can move records.

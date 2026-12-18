@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import type { Run } from '@prisma/client'
 import { io, type Socket } from 'socket.io-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { service } from '../apps/server/src/service'
 import { RATE } from '../packages/game-config'
-import type { Notices, Profile, Result } from '../packages/protocol'
+import type { Dashboard, Notices, PlayerReport, Profile, Result } from '../packages/protocol'
 function once<E extends keyof Notices>(s: Socket, event: E) {
   return new Promise<Parameters<Notices[E]>>((resolve) => {
     s.once(event as string, (...args) => resolve(args as Parameters<Notices[E]>))
@@ -16,14 +17,38 @@ const profiles = new Map<string, Profile>()
 const accounts = new Map<string, string>()
 const beforeBind = vi.fn(async () => {})
 const beforeSync = vi.fn(async () => {})
+const token = randomBytes(32).toString('hex')
+const headers = { authorization: 'Bearer ' + token }
+const runs = new Map<string, Run>()
+const report = vi.fn<(id: string, report: PlayerReport) => Promise<'created' | 'invalid' | 'duplicate'>>()
+const review = vi.fn(async () => true)
+const pendingReports = vi.fn(async () => 0)
+const track = vi.fn(async (run: Run) => {
+  runs.set(run.id, run)
+})
 beforeEach(async () => {
   records.length = 0
   profiles.clear()
   accounts.clear()
   beforeBind.mockReset()
   beforeSync.mockReset()
-  api = service(
+  runs.clear()
+  report.mockReset()
+  review.mockReset()
+  pendingReports.mockReset()
+  track.mockReset()
+  api = createService(8, token)
+  url = await api.app.listen({ host: '127.0.0.1', port: 0 })
+})
+function createService(capacity: number, token?: string) {
+  return service(
     {
+      track,
+      runs: async (since) => [...runs.values()].filter((run) => run.started >= since),
+      report,
+      pendingReports,
+      reports: async () => [],
+      review,
       ping: async () => {},
       save: async (r) => {
         records.push(r)
@@ -44,10 +69,10 @@ beforeEach(async () => {
         profiles.get(id)!.preferences = structuredClone(preferences)
       }
     },
-    350
+    350,
+    { capacity, token }
   )
-  url = await api.app.listen({ host: '127.0.0.1', port: 0 })
-})
+}
 afterEach(async () => {
   clients.splice(0).forEach((s) => s.close())
   await api.close()
@@ -600,4 +625,138 @@ it('allows a failed binding to be retried with the same credential', async () =>
   expect(accounts.size).toBe(0)
   expect(await a.send('account:bind', { key })).toBeUndefined()
   expect([...accounts.values()]).toEqual([a.id])
+})
+
+const overview = '/api/admin/overview'
+async function dashboard() {
+  const res = await api.app.inject({ url: overview, headers })
+  expect(res.statusCode).toBe(200)
+  expect(res.headers['cache-control']).toBe('no-store')
+  return res.json<Dashboard>()
+}
+
+it('后台凭据缺失或过短时锁定，公开健康检查不泄露运营信息', async () => {
+  for (const secret of [undefined, 'short']) {
+    const locked = createService(4, secret)
+    try {
+      expect((await locked.app.inject({ url: overview, headers })).statusCode).toBe(503)
+    } finally {
+      await locked.close()
+    }
+  }
+  expect(() => createService(0)).toThrow('MAX_PLAYERS')
+  const health = await api.app.inject('/api/health')
+  expect(health.json()).toEqual({ status: 'ok', version: '1.0.0' })
+  expect((await api.app.inject(overview)).statusCode).toBe(401)
+  expect((await api.app.inject({ url: overview, headers: { authorization: 'Bearer wrong' } })).statusCode)
+    .toBe(401)
+  expect(pendingReports).not.toHaveBeenCalled()
+})
+
+it('举报使用连接身份，校验目标、原因及回调，后台核查拒绝越权和重复操作', async () => {
+  const [a, b] = await Promise.all([guest(), guest()])
+  const request = { battle: randomUUID(), target: b.id, reason: 'idle' }
+  for (const bad of [null, { ...request, target: a.id }, { ...request, reason: '__proto__' }])
+    expect(await a.send('player:report', bad)).toBeTruthy()
+  a.s.emit('player:report', request)
+  await a.send('history')
+  expect(report).not.toHaveBeenCalled()
+  report.mockResolvedValueOnce('invalid').mockResolvedValueOnce('created').mockResolvedValueOnce('duplicate')
+  expect(await a.send('player:report', request)).toContain('同局')
+  expect(await a.send('player:report', { ...request, reporter: b.id })).toBeUndefined()
+  expect(report.mock.calls[1][0]).toBe(a.id)
+  expect(await a.send('player:report', request)).toContain('已举报')
+  const id = randomUUID()
+  const url = '/api/admin/reports/' + id
+  const change = (decision: string, auth = headers) =>
+    api.app.inject({ method: 'POST', url, headers: auth, payload: { decision } })
+  expect((await change('confirmed', { authorization: 'wrong' })).statusCode).toBe(401)
+  expect((await change('ban')).statusCode).toBe(400)
+  expect(review).not.toHaveBeenCalled()
+  expect((await change('confirmed')).statusCode).toBe(204)
+  expect(review).toHaveBeenCalledWith(id, 'confirmed')
+  review.mockResolvedValueOnce(false)
+  expect((await change('dismissed')).statusCode).toBe(409)
+})
+
+it('跨房间共享席位上限，重连保留原位，离开后释放', async () => {
+  const players = await Promise.all(Array.from({ length: 9 }, () => guest()))
+  const name = '甲'
+  for (const p of players.slice(0, 8)) await p.send('room:create', { name })
+  const [first] = api.rooms.values()
+  const extra = players[8]
+  const join = { name, code: first.code }
+  expect(await extra.send('room:create', { name, solo: true })).toContain('席位')
+  expect(await extra.send('room:match', { name })).toContain('席位')
+  expect(await extra.send('room:join', join)).toContain('席位')
+  expect((await dashboard()).alerts).toContainEqual(expect.stringContaining('席位'))
+  players[0].s.close()
+  await vi.waitFor(() => expect(first.members[0].online).toBe(false))
+  expect(await extra.send('room:join', join)).toContain('席位')
+  const back = await guest(players[0].key)
+  expect(first.host).toBe(back.id)
+  expect(await back.send('room:leave')).toBeUndefined()
+  expect(await extra.send('room:match', { name })).toBeUndefined()
+  expect(await dashboard()).toMatchObject({ occupied: 8, capacity: 8 })
+})
+
+it('完局含败局，跨玩家联动按次数计，重复掉线、再战解散与门派分开统计', async () => {
+  const [a, b] = await Promise.all([guest(), guest()])
+  await a.send('room:create', { name: '甲', sect: 'longhu', mode: 'realm', seed: 0 })
+  const [s] = api.rooms.values()
+  await b.send('room:join', { code: s.code, name: '乙', sect: 'baihua' })
+  await b.send('room:ready', true)
+  await a.send('game:start')
+  expect((await dashboard()).metrics.realm).toMatchObject({ started: 1, playing: 1, settled: 0 })
+  let peer = b
+  for (let i = 0; i < 2; i++) {
+    peer.s.close()
+    await vi.waitFor(() => expect(s.members[1].online).toBe(false))
+    peer = await guest(b.key)
+  }
+  const [first, second] = s.game!.heroes
+  first.saves = 1
+  second.healing = 12
+  first.reactions.push(
+    { kind: 'shatter', assist: b.id, count: 3, damage: 25 },
+    { kind: 'shatter', assist: null, count: 5, damage: 35 }
+  )
+  first.hp = second.hp = 0
+  api.tick()
+  await a.send('game:again')
+  await peer.send('room:ready', true)
+  await a.send('game:start')
+  await peer.send('room:leave')
+  await a.send('room:leave')
+  const d = await dashboard()
+  expect(d.metrics.realm).toMatchObject({
+    started: 2, playing: 0, settled: 1, abandoned: 1, interrupted: 0, players: 4, disconnected: 1,
+    sects: { longhu: 2, baihua: 2, shushan: 0 },
+    saves: 1, healing: 12, assists: 3, failures: { 全队倒下: 1 }
+  })
+  expect(d.metrics.all).toEqual(d.metrics.realm)
+  expect(d.metrics.quick.started).toBe(0)
+  expect(JSON.stringify(d)).not.toContain(a.id)
+})
+
+it('按模式和样本量触发告警，缺失终局可见，运营写入故障不阻断战绩', async () => {
+  const a = await guest()
+  track.mockRejectedValueOnce(Error('offline'))
+  await a.send('room:create', { name: '甲', solo: true })
+  const [s] = api.rooms.values()
+  s.game!.heroes[0].hp = 0
+  api.tick()
+  expect(await a.send('history')).toHaveLength(1)
+  const [sample] = runs.values()
+  expect(sample.outcome).toBe('lost')
+  for (let i = 0; i < 8; i++)
+    runs.set(String(i), { ...sample, id: String(i), outcome: 'abandoned', disconnected: 1 })
+  expect((await dashboard()).alerts).toEqual([expect.stringContaining('写入失败')])
+  runs.set('orphan', { ...sample, id: 'orphan', outcome: 'playing' })
+  pendingReports.mockResolvedValueOnce(5)
+  const d = await dashboard()
+  expect(d.metrics.quick.interrupted).toBe(1)
+  for (const category of ['完局率', '掉线率', '中断', '举报']) {
+    expect(d.alerts).toContainEqual(expect.stringContaining(category))
+  }
 })

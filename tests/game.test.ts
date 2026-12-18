@@ -29,6 +29,7 @@ import {
 } from '../packages/game-config'
 import { Battle, offer } from '../packages/game-core'
 import { realmStats } from '../packages/game-core/realm-stats'
+import { realmPlans } from '../packages/game-core/realm'
 
 describe('三层秘境', () => {
   const expedition = (n = 1, seed = 2026) => new Battle('journey', members(n), undefined, seed)
@@ -48,6 +49,8 @@ describe('三层秘境', () => {
   it('每层六类岔路各一次，同种子不受战斗随机数和投票用时影响', () => {
     const a = expedition()
     const b = new Battle('other', members(4), () => 0.8, 2026)
+    const preview = realmPlans(2026)
+    expect([...preview[0].forks[0]].sort()).toEqual(['merchant', 'trial'])
     const expected = Object.keys(realmNodes)
       .filter((k) => k !== 'guardian')
       .sort()
@@ -56,6 +59,7 @@ describe('三层秘境', () => {
       expect(a.realm!.floor).toBe(floor)
       expect(a.realm!.plan.forks.flat().sort()).toEqual(expected)
       expect(a.realm!.plan).toEqual(b.realm!.plan)
+      expect(a.realm!.plan).toEqual(preview[floor - 1])
       for (const g of [a, b]) {
         for (let step = 1; step <= 3; step++) {
           const r = g.realm!

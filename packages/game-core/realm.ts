@@ -4,6 +4,7 @@ import {
   RATE,
   SEAL_RADIUS,
   SEAL_SECONDS,
+  realmFloors,
   seals,
   VOTE_SECONDS,
   type Branch,
@@ -33,12 +34,17 @@ function floorPlan(random: () => number) {
   return { forks, blessing: random() < 0.5 ? 'shield' : 'heal' }
 }
 
+export function realmPlans(seed: number) {
+  // 打散相邻的小种子，避免手填 1、2、3 等数字总是从同一类节点起步。
+  const random = seeded(Math.imul(seed, 0x9e3779b9))
+  return realmFloors.map(() => floorPlan(random))
+}
+
 export class Expedition {
   readonly path: RealmNode[] = []
   private readonly floors: FloorReport[] = []
   private readonly votes = new Map<string, Branch>()
-  private readonly random: () => number
-  plan: ReturnType<typeof floorPlan>
+  private readonly plans: ReturnType<typeof realmPlans>
   floor = 1
   step = 1
   stones = 1
@@ -54,9 +60,10 @@ export class Expedition {
     readonly battle: string,
     readonly seed: number
   ) {
-    // 打散相邻的小种子，避免手填 1、2、3 等数字总是从同一类节点起步。
-    this.random = seeded(Math.imul(seed, 0x9e3779b9))
-    this.plan = floorPlan(this.random)
+    this.plans = realmPlans(seed)
+  }
+  get plan() {
+    return this.plans[this.floor - 1]
   }
   get round() {
     return this.path.length + 1
@@ -149,7 +156,6 @@ export class Expedition {
     if (this.node === 'elite') this.stones += 2
     if (this.node === 'guardian') {
       this.floor++
-      this.plan = floorPlan(this.random)
       this.step = 1
       this.stones++
     } else this.step++
