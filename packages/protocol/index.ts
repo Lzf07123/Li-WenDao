@@ -14,7 +14,13 @@ export type Room = {
   seed?: number
 }
 export type RouteVote = { battle: string; round: number; choice: Branch }
-export type Journey = { seed: number; path: RealmNode[] }
+export type RouteDecision = { choice: Branch; other: Branch; automatic: boolean }
+export type FloorReport = {
+  routes: RouteDecision[]
+  sealed?: boolean
+  guardian?: { seconds: number; cleared: boolean }
+}
+export type Journey = { seed: number; path: RealmNode[]; floors?: FloorReport[] }
 export type RealmFrame = {
   floor: number
   step: number

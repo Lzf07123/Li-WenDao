@@ -42,6 +42,7 @@ import {
   REACTION_CAP,
   REACTION_COOLDOWN,
   recipes,
+  realmFloors,
   realmNodes,
   relics,
   RULESET_VERSION,
@@ -75,6 +76,7 @@ import Arena from './Arena.vue'
 import Loadout from './Loadout.vue'
 import Archive from './Archive.vue'
 import ReactionSummary from './ReactionSummary.vue'
+import RealmHistory from './RealmHistory.vue'
 import Account from './Account.vue'
 import { audio, sound } from './sound'
 
@@ -88,8 +90,20 @@ const realmLabel = computed(() =>
   mode.value === 'realm' ? '三层秘境 · 约 15～21 分钟' : '青云竹海 · 五分钟渡劫'
 )
 function journeyText(journey: Journey) {
-  const path = journey.path.map((k) => realmNodes[k]).join(' › ')
-  return '种子 ' + journey.seed + (path ? ' · ' + path : '')
+  const seed = '种子 ' + journey.seed
+  if (!journey.floors?.length) {
+    const path = journey.path.map((k) => realmNodes[k]).join(' › ')
+    return path ? seed + ' · ' + path : seed
+  }
+  const lines = journey.floors.map(({ routes, sealed, guardian }, i) => {
+    const path = routes.map(({ choice, automatic }) => {
+      const name = choice === 'trial' ? (sealed ? '阵眼已亮' : '阵眼未亮') : realmNodes[choice]
+      return name + (automatic ? '（默认）' : '')
+    })
+    if (guardian) path.push(`守关${guardian.cleared ? '成功' : '失败'} ${guardian.seconds.toFixed(1)} 秒`)
+    return realmFloors[i] + ' · ' + path.join(' › ')
+  })
+  return [seed, ...lines].join('\n')
 }
 const volume = ref(Number(localStorage.wdVol ?? 40)),
   muted = ref(localStorage.wdMute === 'yes')
@@ -550,6 +564,7 @@ onMounted(() => {
         </template>
         <template v-if="page === 'history'">
           <p class="hint">当前{{ profile?.bound ? '账号' : '游客' }}最近二十场历练</p>
+          <RealmHistory :results="history" />
           <div class="blank" v-if="!history.length">
             <ScrollText :size="48" />暂无历练记录<small>完成一次渡劫后，战绩将在此留存。</small>
           </div>

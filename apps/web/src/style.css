@@ -329,6 +329,7 @@ h1 em {
 }
 .journey {
   user-select: text;
+  white-space: pre-line;
 }
 .school span {
   margin-left: auto;

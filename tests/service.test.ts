@@ -132,8 +132,15 @@ it('秘境校验模式和种子，房主掉线撤票并移交裁决，重连和�
   expect(g.heroes[1].stream).not.toBe(initialStream)
   expect(await b.send('route:vote', vote)).toBeTruthy()
   g.heroes.forEach((p) => (p.hp = 0))
+  const settled = once(b.s, 'game:result')
   api.tick()
-  expect((await b.send('history'))[0].realm).toEqual({ seed: 2026, path: ['merchant'] })
+  const [result] = await settled
+  expect(result.realm).toEqual({
+    seed: 2026,
+    path: ['merchant'],
+    floors: [{ routes: [{ choice: 'merchant', other: 'trial', automatic: false }] }]
+  })
+  expect((await b.send('history'))[0].realm).toEqual(result.realm)
   await b.send('game:again')
   await c.send('room:ready', true)
   await b.send('game:start')

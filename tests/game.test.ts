@@ -3,6 +3,7 @@ import { demo, members, mixedParty, playToEnd, random } from './fixture'
 import {
   DURATION,
   EDGE,
+  GUARDIAN_SECONDS,
   evolved,
   evolutions,
   keys,
@@ -27,6 +28,7 @@ import {
   type Relic
 } from '../packages/game-config'
 import { Battle, offer } from '../packages/game-core'
+import { realmStats } from '../packages/game-core/realm-stats'
 
 describe('三层秘境', () => {
   const expedition = (n = 1, seed = 2026) => new Battle('journey', members(n), undefined, seed)
@@ -78,6 +80,13 @@ describe('三层秘境', () => {
     expect(a.result?.won).toBe(true)
     expect(a.result?.realm?.path).toHaveLength(12)
     expect(a.result?.realm).toEqual(b.result?.realm)
+    const floors = a.result!.realm!.floors!
+    expect(floors).toHaveLength(3)
+    for (const floor of floors) {
+      expect(floor.routes).toHaveLength(3)
+      expect(floor).not.toHaveProperty('sealed')
+      expect(floor.guardian).toEqual({ seconds: 2 / RATE, cleared: true })
+    }
   })
 
   it('仅接受本局本轮候选，平票由当前房主裁定，多数票优先', () => {
@@ -129,6 +138,12 @@ describe('三层秘境', () => {
     idle.step()
     expect(idle.realm!.node).toBe(idle.realm!.choices[0])
     expect(idle.shared().realm?.remaining).toBe(NODE_SECONDS)
+    expect(idle.shared().realm).not.toHaveProperty('floors')
+    idle.heroes[0].hp = 0
+    idle.step()
+    const [stats] = realmStats([idle.result!])
+    expect(stats.automatic).toBe(1)
+    expect(stats.choices.every((c) => !c.offered && !c.chosen)).toBe(true)
   })
 
   it('多人必须分守，离阵中断，剩一名在线存活者时可单守任意阵眼', () => {
@@ -159,11 +174,37 @@ describe('三层秘境', () => {
     expect(g.result).toBeUndefined()
   })
 
+  it('房主未投且平票时，左路计为默认选路', () => {
+    const g = expedition(3)
+    vote(g, 1, 'merchant')
+    vote(g, 2, 'trial')
+    expire(g)
+    expect(g.realm!.node).toBe(g.realm!.choices[0])
+    for (const p of g.heroes) p.hp = 0
+    g.step()
+    expect(g.result?.realm?.floors?.[0].routes[0].automatic).toBe(true)
+  })
+
+  it('阵眼点亮后团灭仍算完成试炼', () => {
+    const solo = expedition()
+    enter(solo, 'trial')
+    Object.assign(solo.heroes[0], seals[0])
+    for (let i = 0; i < SEAL_SECONDS * RATE; i++) solo.step()
+    solo.heroes[0].hp = 0
+    solo.step()
+    expect(solo.result?.won).toBe(false)
+    expect(solo.result?.realm?.floors?.[0]).toEqual({
+      routes: [{ choice: 'trial', other: 'merchant', automatic: false }],
+      sealed: true
+    })
+  })
+
   it('试炼未完成或守关超时分别失败，结算不会重复推进', () => {
     const g = expedition()
     enter(g, 'trial')
     expire(g)
     expect(g.result).toMatchObject({ won: false, reason: '未能同时点亮阵眼', realm: { path: ['trial'] } })
+    expect(g.result?.realm?.floors?.[0].sealed).toBe(false)
     const other = expedition()
     for (const k of ['merchant', 'rest', 'normal'] as const) {
       enter(other, k)
@@ -171,9 +212,48 @@ describe('三层秘境', () => {
     }
     expire(other)
     expect(other.result).toMatchObject({ won: false, reason: '守关时限已至' })
+    expect(other.result?.realm?.floors?.[0].guardian).toEqual({ seconds: GUARDIAN_SECONDS, cleared: false })
     const tick = other.ticks
     other.step()
     expect(other.ticks).toBe(tick)
+  })
+
+  it('秘境统计区分单人门派和队伍，过滤旧记录与快速局，守关均时排除失败', () => {
+    const results = [true, false].map((cleared) => {
+      const g = expedition()
+      for (const k of ['merchant', 'rest', 'normal'] as const) {
+        enter(g, k)
+        expire(g)
+      }
+      if (cleared) {
+        g.step()
+        g.enemies.find((e) => e.kind === 4)!.hp = 0
+        g.step()
+        g.heroes[0].hp = 0
+        g.step()
+      } else expire(g)
+      return g.result!
+    })
+    const party = expedition(2)
+    enter(party, 'trial')
+    expire(party)
+    const longhu = new Battle('longhu', [{ ...members(1)[0], sect: 'longhu' }], undefined, 2026)
+    enter(longhu, 'trial')
+    expire(longhu)
+    const [solo, team, thunder] = realmStats([
+      ...results,
+      party.result!,
+      longhu.result!,
+      { ...results[0], realm: undefined },
+      { ...results[0], realm: { seed: 2026, path: ['trial'] } }
+    ])
+    expect(solo).toMatchObject({ key: 'shushan', runs: 2, trials: 0 })
+    expect(solo.guardians[0]).toMatchObject({ attempts: 2, cleared: 1, average: 2 / RATE })
+    expect(solo.guardians[1]).toMatchObject({ attempts: 0, cleared: 0, average: null })
+    expect(solo.choices).toContainEqual({ node: 'trial', chosen: 0, offered: 2 })
+    expect(team).toMatchObject({ key: 'party', runs: 1, trials: 1, sealed: 0 })
+    expect(team.choices).toContainEqual({ node: 'trial', chosen: 1, offered: 1 })
+    expect(thunder).toMatchObject({ key: 'longhu', runs: 1 })
   })
 
   it('休整能救起倒地队友，奇遇和商人只在进入时发放一次', () => {
@@ -203,6 +283,13 @@ describe('三层秘境', () => {
       expect(result.seconds).toBeLessThanOrEqual(21 * 60)
       expect(result.realm?.path.filter((k) => k === 'guardian')).toHaveLength(3)
       expect(result.realm?.path.filter((k) => k === 'trial')).toHaveLength(3)
+      const [s] = realmStats([result])
+      expect(s).toMatchObject({ wins: 1, trials: 3, sealed: 3, automatic: 0 })
+      for (const g of s.guardians) {
+        expect(g.cleared).toBe(1)
+        expect(g.average).toBeGreaterThan(0)
+        expect(g.average).toBeLessThanOrEqual(GUARDIAN_SECONDS)
+      }
       for (const p of result.team) {
         expect(p.lv).toBeGreaterThan(30)
         expect(active.filter((k) => p.skills[k])).toHaveLength(4)

@@ -86,6 +86,29 @@ it('秘境种子与路径随整局幂等保存，两名成员回读一致', asyn
   await db.save(result)
   await db.save({ ...result, realm: { seed: 20, path: ['elite'] } })
   for (const p of g.heroes) expect(await db.history(p.id)).toEqual([result])
+  const detailed: Result = {
+    ...result,
+    id: 'realm-detailed',
+    at: new Date(Date.parse(result.at) + 1000).toISOString(),
+    realm: {
+      seed: 2026,
+      path: ['trial', 'rest', 'normal', 'guardian'],
+      floors: [
+        {
+          routes: [
+            { choice: 'trial', other: 'merchant', automatic: false },
+            { choice: 'rest', other: 'elite', automatic: true },
+            { choice: 'normal', other: 'encounter', automatic: false }
+          ],
+          sealed: true,
+          guardian: { seconds: 14.5, cleared: false }
+        }
+      ]
+    }
+  }
+  await db.save(detailed)
+  await db.save({ ...detailed, realm: result.realm })
+  for (const p of g.heroes) expect(await db.history(p.id)).toEqual([detailed, result])
 })
 
 it('counts only committed personal results, once per battle, even beyond the 20 most recent', async () => {
