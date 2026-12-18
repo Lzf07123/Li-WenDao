@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { Eye, EyeOff, KeyRound, Copy } from 'lucide-vue-next'
+import { relics, sects } from '../../../packages/game-config'
 import {
   accountKey,
   bindAccount,
   busy,
   login,
   logout,
+  nickname,
   online,
   profile,
+  selection,
+  send,
   self,
   temporary,
   toast
@@ -40,7 +44,19 @@ async function copyKey() {
     <p v-if="temporary" class="hint">此标签页使用临时身份，关闭前请备份账号密钥。</p>
     <template v-if="profile.bound">
       <h3>账号已绑定</h3>
-      <p>可凭密钥在同一服务器登录，找回战绩和成就。密钥是唯一登录凭证，请单独备份，切勿分享。</p>
+      <p>在同一服务器登录可找回战绩、成就、道号和配装。密钥是唯一登录凭证，请单独备份，切勿分享。</p>
+      <div class="record">
+        <strong>{{ nickname }} · {{ sects[selection.sect].name }}</strong>
+        <span v-if="selection.relic"> · {{ relics[selection.relic].name }}</span>
+        <p>入房或在房内更换配装时自动同步。主菜单中的修改可在此保存。</p>
+        <button
+          class="text"
+          :disabled="busy || !nickname.trim()"
+          @click="send('account:sync', { name: nickname.trim(), ...selection })"
+        >
+          同步当前道号和配装
+        </button>
+      </div>
       <div class="record secret" v-if="show">{{ accountKey() }}</div>
       <div class="row">
         <button class="text" @click="show = !show">
@@ -57,7 +73,7 @@ async function copyKey() {
     </template>
     <template v-else>
       <h3>当前为游客</h3>
-      <p>绑定会保留当前游客的全部战绩和成就，并生成专用密钥。请在可信局域网使用。</p>
+      <p>绑定会保留战绩和成就，同步当前道号和配装，并生成专用密钥。请在可信局域网使用。</p>
       <button class="banner gold" :disabled="busy" @click="bindAccount"><KeyRound />绑定当前游客</button>
       <div class="separator">已有账号</div>
       <p>登录会切换至已有角色，当前游客的记录单独保留，不合并。</p>

@@ -15,11 +15,13 @@ const records: Result[] = []
 const profiles = new Map<string, Profile>()
 const accounts = new Map<string, string>()
 const beforeBind = vi.fn(async () => {})
+const beforeSync = vi.fn(async () => {})
 beforeEach(async () => {
   records.length = 0
   profiles.clear()
   accounts.clear()
   beforeBind.mockReset()
+  beforeSync.mockReset()
   api = service(
     {
       ping: async () => {},
@@ -29,13 +31,17 @@ beforeEach(async () => {
       history: async (id) => records.filter((r) => r.team.some((p) => p.id === id)),
       profile: async (id) => structuredClone(profiles.get(id) ?? { bound: false, achievements: [] }),
       resolveAccount: async (hash) => accounts.get(hash),
-      bind: async (id, hash) => {
+      bind: async (id, hash, preferences) => {
         await beforeBind()
         if (accounts.has(hash)) return accounts.get(hash) === id
         if (profiles.get(id)?.bound) return false
         accounts.set(hash, id)
-        profiles.set(id, { bound: true, achievements: profiles.get(id)?.achievements ?? [] })
+        profiles.set(id, { bound: true, achievements: profiles.get(id)?.achievements ?? [], preferences })
         return true
+      },
+      sync: async (id, preferences) => {
+        await beforeSync()
+        profiles.get(id)!.preferences = structuredClone(preferences)
       }
     },
     350
@@ -91,6 +97,100 @@ it('isolates rooms, enforces capacity, ownership, readiness and in-game restrict
   expect(room.host).toBe(b.id)
   expect(room.members[0].ready).toBe(true)
 })
+it('默认私房，公开摘要不含房间码或成员标识，撤下招募后旧条目不能再加入', async () => {
+  const [host, visitor, other] = await Promise.all([guest(), guest(), guest()])
+  expect(await host.send('room:create', { name: '云', visibility: 'friends' })).toBeTruthy()
+  expect(await host.send('room:create', { name: '云', solo: true, visibility: 'public' })).toBeTruthy()
+  await host.send('room:create', { name: '云' })
+  const room = [...api.rooms.values()][0]
+  expect(room.visibility).toBe('private')
+  expect(await visitor.send('room:list', 'quick')).toEqual([])
+  expect(await visitor.send('room:join', { name: '风', listing: null })).toBeTruthy()
+  await host.send('room:visibility', 'public')
+  const [entry] = await visitor.send('room:list', 'quick')
+  expect(entry).toEqual({ hostName: '云', size: 1, mode: 'quick', listing: expect.any(String) })
+  expect(await visitor.send('room:list', 'realm')).toEqual([])
+  const join = { name: '风', listing: entry.listing }
+  expect(await visitor.send('room:join', { ...join, code: room.code })).toBeTruthy()
+  await host.send('room:visibility', 'private')
+  expect(await visitor.send('room:join', join)).toBeTruthy()
+  await host.send('room:visibility', 'public')
+  expect(await visitor.send('room:join', join)).toBeTruthy()
+  const [current] = await visitor.send('room:list', 'quick')
+  expect(await visitor.send('room:join', { ...join, listing: current.listing })).toBeUndefined()
+  expect(await visitor.send('room:visibility', 'private')).toBeTruthy()
+  expect(await visitor.send('room:invite', true)).toBeTruthy()
+  expect(await host.send('game:start')).toBeTruthy()
+  await visitor.send('room:ready', true)
+  await host.send('game:start')
+  expect(await other.send('room:list', 'quick')).toEqual([])
+  expect(await host.send('room:visibility', 'private')).toBeTruthy()
+  room.game!.heroes.forEach((p) => (p.hp = 0))
+  api.tick()
+  expect(await other.send('room:list', 'quick')).toEqual([])
+  await host.send('game:again')
+  expect(await other.send('room:join', { ...join, listing: current.listing })).toBeTruthy()
+  expect(await other.send('room:list', 'quick')).toMatchObject([{ size: 2 }])
+})
+
+it('匹配按模式和种子补齐人数最多的公开房间，同时争抢最后一席不会超员', async () => {
+  const [a, b, c, d, e, f, g, h] = await Promise.all(Array.from({ length: 8 }, () => guest()))
+  const setup = { name: '云', mode: 'realm', seed: 0, sect: 'longhu' }
+  await a.send('room:create', setup)
+  await b.send('room:create', { ...setup, visibility: 'public' })
+  await c.send('room:create', { ...setup, visibility: 'public' })
+  const [privateRoom, first, second] = [...api.rooms.values()]
+  await d.send('room:join', { name: '风', code: second.code })
+  expect(await e.send('room:match', { ...setup, relic: 'jade' })).toBeTruthy()
+  expect(await e.send('room:match', { ...setup, mode: 'quick' })).toBeTruthy()
+  expect(await e.send('room:match', setup)).toBeUndefined()
+  expect(second.members[2]).toMatchObject({ id: e.id, sect: 'longhu', ready: false })
+  expect(await e.send('room:match', setup)).toBeTruthy()
+  await Promise.all([f.send('room:match', setup), g.send('room:match', setup)])
+  expect(privateRoom.members).toHaveLength(1)
+  expect(second.members).toHaveLength(4)
+  expect(first.members).toHaveLength(2)
+  expect(await h.send('room:list', 'realm')).toMatchObject([{ size: 2, seed: 0 }])
+  expect(await h.send('room:match', { mode: 'realm', name: '月' })).toBeUndefined()
+  const random = [...api.rooms.values()][3]
+  expect(random).toMatchObject({ host: h.id, visibility: 'public', mode: 'realm', phase: 'lobby' })
+  expect(random.seed).toBeUndefined()
+})
+
+it('好友邀请仅房主可见，预览不占位，撤销、房主掉线和开局会使链接失效', async () => {
+  const [a, b, c] = await Promise.all([guest(), guest(), guest()])
+  await a.send('room:create', { name: '月', mode: 'realm', seed: 7 })
+  const room = [...api.rooms.values()][0]
+  expect(await c.send('room:preview', null)).toBeNull()
+  expect(await c.send('room:join', { name: '云', invite: '' })).toBeTruthy()
+  const created = once(a.s, 'room:state')
+  await a.send('room:invite', true)
+  const invite = (await created)[0]!.invite!
+  expect(await b.send('room:preview', invite)).toEqual({ hostName: '月', mode: 'realm', seed: 7, size: 1 })
+  expect(room.members).toHaveLength(1)
+  await a.send('room:invite', false)
+  expect(await b.send('room:join', { name: '云', invite })).toBeTruthy()
+  await a.send('room:invite', true)
+  const fresh = room.invite
+  const joining = once(b.s, 'room:state')
+  expect(await b.send('room:join', { name: '云', invite: fresh, relic: 'jade' })).toBeTruthy()
+  expect(await b.send('room:join', { name: '云', invite: fresh })).toBeUndefined()
+  expect((await joining)[0]).not.toHaveProperty('invite')
+  await a.send('room:visibility', 'public')
+  a.s.close()
+  await vi.waitFor(() => expect(room.host).toBe(b.id))
+  expect(await c.send('room:list', 'realm')).toEqual([])
+  const back = await guest(a.key)
+  expect(await c.send('room:preview', fresh)).toBeNull()
+  expect(await c.send('room:list', 'realm')).toMatchObject([{ hostName: '云', size: 2 }])
+  await b.send('room:invite', true)
+  const last = room.invite
+  await back.send('room:ready', true)
+  await b.send('game:start')
+  expect(room.invite).toBeUndefined()
+  expect(await c.send('room:join', { name: '星', invite: last })).toBeTruthy()
+})
+
 it('秘境校验模式和种子，房主掉线撤票并移交裁决，重连和再战隔离旧票', async () => {
   const [a, b, c, other] = await Promise.all([guest(), guest(), guest(), guest()])
   for (const seed of [-1, 1.5, '1', null, 4294967296])
@@ -425,6 +525,46 @@ it('grants personal relics only after a save and binds the same history without 
   expect(JSON.stringify(state)).not.toContain(key)
   expect(JSON.stringify(state)).not.toContain('achievements')
   expect(await back.emitWithAck('room:loadout', { sect: 'shushan', relic: 'compass' })).toBeTruthy()
+})
+
+it('仅同步本人的合法道号和配装，保存失败可重试，换设备登录等待在途写入', async () => {
+  const [a, b] = await Promise.all([guest(), guest()])
+  const key = randomBytes(24).toString('hex')
+  const initial = { name: '云客', sect: 'baihua', relic: null }
+  expect(await a.send('account:sync', initial)).toBeTruthy()
+  expect(await a.send('account:bind', { key, preferences: { ...initial, relic: 'jade' } })).toBeTruthy()
+  expect(await a.send('account:bind', { key, preferences: initial })).toBeUndefined()
+  expect(profiles.get(a.id)?.preferences).toEqual(initial)
+  const next = { ...initial, name: ' 竹\u0000林 ', sect: 'longhu', id: b.id, achievements: ['study'] }
+  expect(await a.send('account:sync', { ...next, relic: 'jade' })).toBeTruthy()
+  beforeSync.mockRejectedValueOnce(new Error('write failed'))
+  expect(await a.send('account:sync', next)).toContain('重试')
+  expect(profiles.get(a.id)?.preferences).toEqual(initial)
+  expect(await a.send('account:sync', next)).toBeUndefined()
+  expect(profiles.get(a.id)?.preferences).toEqual({ name: '竹林', sect: 'longhu', relic: null })
+  expect(profiles.has(b.id)).toBe(false)
+  await a.send('room:match', { ...initial, name: '山' })
+  expect(await a.send('account:sync', next)).toBeTruthy()
+  await a.send('history')
+  expect(profiles.get(a.id)?.preferences).toEqual({ ...initial, name: '山' })
+  let release!: () => void
+  beforeSync.mockReturnValueOnce(new Promise<void>((resolve) => (release = resolve)))
+  try {
+    await a.send('room:loadout', { sect: 'shushan', relic: null })
+    a.s.close()
+    await vi.waitFor(() => expect([...api.rooms.values()][0].members[0].online).toBe(false))
+    const back = connect({ account: key })
+    const restored = once(back, 'profile')
+    expect(await b.send('history')).toEqual([])
+    release()
+    expect((await restored)[0]).toEqual({
+      bound: true,
+      achievements: [],
+      preferences: { name: '山', sect: 'shushan', relic: null }
+    })
+  } finally {
+    release()
+  }
 })
 
 it('waits for a disconnected guest’s binding before authenticating its old key, without blocking others', async () => {

@@ -15,10 +15,11 @@ model Cultivator {
 }
 
 model Account {
-  playerId String     @id
-  player   Cultivator @relation(fields: [playerId], references: [id])
-  keyHash  String     @unique
-  created  DateTime   @default(now())
+  playerId    String     @id
+  player      Cultivator @relation(fields: [playerId], references: [id])
+  keyHash     String     @unique
+  preferences Json?
+  created     DateTime   @default(now())
 }
 
 model Battle {

@@ -1,4 +1,4 @@
-export const RULESET_VERSION = '0.8.0-dev'
+export const RULESET_VERSION = '0.9.0-dev'
 export const SIZE = 1920,
   EDGE = 128,
   MID = SIZE / 2

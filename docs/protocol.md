@@ -1,4 +1,4 @@
-# 通信协议 · 0.8 开发版
+# 通信协议 · 0.9 开发版
 
 HTTP GET /api/health 执行一次数据库检查，正常返回 status=ok 和规则版本。Socket.IO 4 默认路径 /socket.io/，使用同源连接。共享类型见 [packages/protocol](../packages/protocol/index.ts)。访客握手使用 auth.key，已绑定账号使用 auth.account，二者互斥，均为 24 字节随机数的十六进制表示。服务器只将公共玩家 ID 发给同房玩家。不要在日志或分享链接中暴露密钥。
 
@@ -10,9 +10,15 @@ HTTP GET /api/health 执行一次数据库检查，正常返回 status=ok 和规
 
 | 事件 | 参数与行为 |
 | --- | --- |
-| account:bind | 在房间外用 key 将当前游客绑定至新账号，保留原玩家 ID |
-| room:create | name、可选 solo、sect、relic、mode、seed。mode 默认 quick，仅 realm 可指定 0～4294967295 的整数种子。单人直接开局，否则进入六位数字房间 |
-| room:join | name、code、可选 sect、relic。仅大厅可加入，最多四人 |
+| account:bind | 在房间外用 key 将当前游客绑定至新账号，可附 preferences。保留玩家 ID，同一密钥重试不会覆盖配装 |
+| account:sync | 已绑定账号在房外提交 name、sect、relic，写入成功后回调 |
+| room:create | name、可选 solo、sect、relic、mode、seed、visibility。mode 默认 quick，仅 realm 可指定 0～4294967295 的整数种子。visibility 默认 private，可选 public。单人只允许 private，直接开局 |
+| room:list | 传 quick 或 realm，房外回调返回对应模式的公开招募条目数组 |
+| room:match | name、可选 sect、relic、mode、seed。按模式与种子匹配，无合适队伍时建公开房 |
+| room:visibility | 准备阶段房主传 private 或 public 切换可见范围 |
+| room:invite | 准备阶段房主传 true 生成或替换邀请，传 false 撤销 |
+| room:preview | 传 invite 字符串，回调返回房间摘要。无效或暂时不可加入时返回 null |
+| room:join | name、可选 sect、relic，另从六位房间码 code、招募条目标识 listing、邀请标识 invite 选一项。仅准备阶段可加入，最多四人 |
 | room:loadout | 在大厅设置 sect 和 relic，服务器校验解锁状态，非房主变更后需重新准备 |
 | room:ready | 布尔值。房主默认准备 |
 | room:leave | 退出并释放席位，主动退出不触发重连 |
@@ -25,10 +31,20 @@ HTTP GET /api/health 执行一次数据库检查，正常返回 status=ok 和规
 
 ## 服务端发送
 
-- welcome 的第一个参数是公共玩家 ID。仅长轮询连接可收到第二个参数 `inputToken`，用于[长轮询补发](#长轮询补发)。profile 提供绑定状态和成就列表，结算写入后按玩家刷新。room:state 包含 code、host、phase、mode、房主指定的可选 seed 和成员。phase 依次为 lobby、play、end，退出后房间为 null。
+- welcome 的第一个参数是公共玩家 ID。仅长轮询连接可收到第二个参数 `inputToken`，用于[长轮询补发](#长轮询补发)。profile 提供绑定状态、成就列表和本人的可选 preferences。room:state 包含 code、host、phase、mode、visibility、房主指定的可选 seed 和成员。只有房主可见有效的 invite。phase 依次为 lobby、play、end，退出后房间为 null。
 - game:snapshot 每两次逻辑更新发一次，可丢弃过期快照。公共字段含 time、players、enemies、shots、zones、fx。玩家和飞弹坐标保留两位小数，怪物和掉落物坐标取整。飞弹可携带 `velocity: { x, y }`，表示每秒沿两轴移动的像素数，保留两位小数。各自附加 drops、options、ticket、stream 和可选的 input。客户端只发送移动意图和选择，命中、经验、冷却和战绩均由服务器计算。
 - game:result 包括 id、won、reason、seconds、at 和 team。team 按成员给出门派、法宝、伤害、承伤、击杀、救援、治疗、等级、功法和联动贡献。notice 表示可展示的异常信息。
 - 断开后立即停止控制该角色，30 秒内凭原密钥返回。房主掉线时转让给首位在线队友。过期后释放成员，空房销毁。当前没有跨进程恢复。
+
+## 九州同游
+
+房间摘要只含 hostName、size、mode 和可选 seed。公开条目另含随机 listing。公开房在准备阶段、全员在线且有空位时列出，按人数降序、创建先后排序。招募中断后旧 listing 作废。客户端在大厅打开时每五秒刷新一次。快速匹配按相同顺序取种子完全相同的首个房间，未指定种子只匹配未指定种子的队伍。检查和占位在同一个进程内同步完成。
+
+邀请链接将独立随机标识放在 `#invite=` 后面。网页读取后清除片段，预览不占座。邀请在撤销、替换、房主离开或断线、开局时失效。已有队员掉线或房间满员时暂停预览和邀请入房。房间码继续可用，受原有阶段和容量限制。禁止将握手或补发凭证拼入链接。
+
+建房、匹配、入房、换装、预览、查询大厅和手动同步合计每连接每秒最多 10 次，同时计入总额度。超限时拒绝写入，查询大厅返回空数组，预览返回 null。
+
+服务器只保存已校验的 name、sect、relic，法宝按本人成就核验。绑定时可一起写入，入房或更换配装后异步保存。成功后本人收到更新的 profile，失败收到 notice，仍可继续组队。手动同步失败由回调提示。登录等待本人待提交的写入完成。账号升级和回退见[部署指南](deployment.md#从-08-升级至-09)。
 
 ## 秘境选路
 

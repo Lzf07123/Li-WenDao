@@ -1,7 +1,16 @@
 import { PrismaClient } from '@prisma/client'
 import { PrismaPg } from '@prisma/adapter-pg'
-import { defaultLoadout, earnedAchievements, type PersonalBest } from '../game-config'
-import type { Journey, Profile, Result, Stats } from '../protocol'
+import {
+  defaultLoadout,
+  earnedAchievements,
+  isRelic,
+  isSect,
+  relics,
+  type PersonalBest
+} from '../game-config'
+import type { Journey, Preferences, Profile, Result, Stats } from '../protocol'
+
+type ProfileRow = PersonalBest & { bound: boolean; preferences: Preferences | null }
 
 function readStats(row: unknown) {
   // 旧战绩读取时补齐新字段，保留原始 JSON。
@@ -23,14 +32,17 @@ export function database(url: string) {
     async ping() {
       await client.$queryRaw`SELECT 1`
     },
-    async bind(playerId: string, keyHash: string) {
+    async bind(playerId: string, keyHash: string, preferences?: Preferences) {
       // Promote the existing player in place. Neither a retry nor a competing key can move records.
       return client.$transaction(async (tx) => {
         await tx.cultivator.createMany({ data: { id: playerId, name: '云中客' }, skipDuplicates: true })
-        await tx.account.createMany({ data: { playerId, keyHash }, skipDuplicates: true })
+        await tx.account.createMany({ data: { playerId, keyHash, preferences }, skipDuplicates: true })
         const account = await tx.account.findUnique({ where: { playerId } })
         return account?.keyHash === keyHash
       })
+    },
+    async sync(playerId: string, preferences: Preferences) {
+      await client.account.update({ where: { playerId }, data: { preferences }, select: { playerId: true } })
     },
     async resolveAccount(keyHash: string) {
       const account = await client.account.findUnique({ where: { keyHash }, select: { playerId: true } })
@@ -38,8 +50,9 @@ export function database(url: string) {
     },
     async profile(id: string): Promise<Profile> {
       // Achievements are permanent facts over all committed records, independent of the history page size.
-      const [best] = await client.$queryRaw<(PersonalBest & { bound: boolean })[]>`
+      const [best] = await client.$queryRaw<ProfileRow[]>`
         SELECT EXISTS(SELECT 1 FROM "Account" WHERE "playerId" = ${id}) AS bound,
+          (SELECT preferences FROM "Account" WHERE "playerId" = ${id}) AS preferences,
           COALESCE(MAX((r.stats->>'lv')::int), 0) AS lv,
           COALESCE(MAX((r.stats->>'kills')::int), 0) AS kills,
           COALESCE(MAX((r.stats->>'saves')::int), 0) AS saves,
@@ -47,7 +60,17 @@ export function database(url: string) {
           COALESCE(BOOL_OR(b.won), false) AS won
         FROM "Record" r JOIN "Battle" b ON b.id = r."battleId"
         WHERE r."playerId" = ${id} AND (r.stats->>'left') IS DISTINCT FROM 'true'`
-      return { bound: best.bound, achievements: earnedAchievements(best) }
+      const profile: Profile = { bound: best.bound, achievements: earnedAchievements(best) }
+      if (best.preferences) {
+        const { name, sect, relic } = best.preferences
+        if (typeof name === 'string' && name && isSect(sect))
+          profile.preferences = {
+            name,
+            sect,
+            relic: isRelic(relic) && profile.achievements.includes(relics[relic].requires) ? relic : null
+          }
+      }
+      return profile
     },
     async save(r: Result) {
       await client.$transaction(async (tx) => {
