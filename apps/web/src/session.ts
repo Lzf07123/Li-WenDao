@@ -16,6 +16,7 @@ import {
   isSect,
   relics,
   type Achievement,
+  type GameMode,
   type Loadout
 } from '../../../packages/game-config'
 import { identity } from './identity'
@@ -36,6 +37,7 @@ export const frame = shallowRef<Frame>(),
   result = shallowRef<Result>(),
   history = ref<Result[]>([])
 export const profile = shallowRef<Profile>(),
+  nickname = ref('云中客'),
   unlocked = ref<Achievement[]>([]),
   selection = ref<Loadout>({ ...defaultLoadout }),
   temporary = ref(credentials.temporary)
@@ -148,6 +150,13 @@ socket.on('profile', (next) => {
   profile.value = next
   if (!previous) {
     const storage = temporary.value ? sessionStorage : localStorage
+    const saved = next.preferences
+    const legacy = next.bound ? null : storage.getItem('wdName')
+    nickname.value = saved?.name ?? storage.getItem('wdName.' + self.value) ?? legacy ?? '云中客'
+    if (saved) {
+      remember(saved)
+      return
+    }
     const sect = storage.getItem('wdSect.' + self.value)
     const relic = storage.getItem('wdRelic.' + self.value)
     selection.value = {
@@ -165,8 +174,14 @@ socket.on('room:state', (r) => {
     result.value = undefined
     unlocked.value = []
   }
+  const entering = r && !room.value
   room.value = r
   const own = member.value
+  if (entering && own) {
+    nickname.value = own.name
+    const storage = temporary.value ? sessionStorage : localStorage
+    storage.setItem('wdName.' + self.value, own.name)
+  }
   if (own && (own.sect !== selection.value.sect || own.relic !== selection.value.relic)) remember(own)
 })
 socket.on('game:snapshot', (f) => {
@@ -193,7 +208,9 @@ export function accountKey() {
 }
 export function bindAccount() {
   if (!online.value || busy.value || room.value || profile.value?.bound) return
-  send('account:bind', { key: credentials.beginBinding() })
+  const name = nickname.value.trim()
+  if (!name) return toast('请先写下道号')
+  send('account:bind', { key: credentials.beginBinding(), preferences: { name, ...selection.value } })
 }
 export function login(key: string) {
   if (!online.value || busy.value || room.value) return
@@ -217,11 +234,21 @@ export function equip(choice: Loadout) {
   if (!room.value) remember(choice)
   else send('room:loadout', choice)
 }
+export function listRooms(mode: GameMode) {
+  return socket.timeout(4000).emitWithAck('room:list', mode)
+}
+export function previewInvite(invite: string) {
+  return socket.timeout(4000).emitWithAck('room:preview', invite)
+}
 export function send(
   ...args:
     | ['account:bind', Parameters<Requests['account:bind']>[0]]
+    | ['account:sync', Parameters<Requests['account:sync']>[0]]
     | ['room:create', Parameters<Requests['room:create']>[0]]
     | ['room:join', Parameters<Requests['room:join']>[0]]
+    | ['room:match', Parameters<Requests['room:match']>[0]]
+    | ['room:visibility', Parameters<Requests['room:visibility']>[0]]
+    | ['room:invite', boolean]
     | ['room:loadout', Loadout]
     | ['room:leave' | 'game:start' | 'game:again']
     | ['room:ready', boolean]
@@ -235,6 +262,7 @@ export function send(
   const done = (err: Error | null, reason?: string) => {
     busy.value = false
     if (err || reason) toast(reason || '连接超时，请重试')
+    else if (action === 'account:sync') toast('道号和配装已同步')
   }
   // A variadic tuple keeps callers checked while sharing the timeout path.
   const api = socket.timeout(4000)

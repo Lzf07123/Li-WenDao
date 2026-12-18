@@ -24,7 +24,7 @@
 | 玩法与数值 | [game-config](packages/game-config/index.ts)、[game-core](packages/game-core/index.ts)、[realm.ts](packages/game-core/realm.ts) | 共享常量、功法与怪物配置、`Battle` 和三层秘境的路线、投票与试炼。同步[玩法说明](docs/game-design.md)。 |
 | 房间与连接 | [service.ts](apps/server/src/service.ts)、[index.ts](apps/server/src/index.ts) | 前者管理 Fastify、Socket.IO、房间和对局调度，后者连接数据库并控制进程启停。 |
 | 通信 | [protocol](packages/protocol/index.ts)、[session.ts](apps/web/src/session.ts)、[commands.ts](apps/web/src/commands.ts) | 共享事件与数据类型，会话层收发消息，移动指令流负责编号、补发和确认历史。同步[通信协议](docs/protocol.md)。 |
-| 界面与战场 | [App.vue](apps/web/src/App.vue)、[Arena.vue](apps/web/src/Arena.vue)、[controls.ts](apps/web/src/controls.ts)、[field.ts](apps/web/src/field.ts)、[movement.ts](apps/web/src/movement.ts) | 分别负责菜单与大厅、战斗界面与输入事件、方向计算、Phaser 渲染、移动预测与插值。兼顾键盘和触控，卸载时清理监听、定时器和场景。 |
+| 界面与战场 | [App.vue](apps/web/src/App.vue)、[Party.vue](apps/web/src/Party.vue)、[Arena.vue](apps/web/src/Arena.vue)、[controls.ts](apps/web/src/controls.ts)、[field.ts](apps/web/src/field.ts)、[movement.ts](apps/web/src/movement.ts) | 分别负责菜单与房间、组队与邀请预览、战斗界面与输入事件、方向计算、Phaser 渲染、移动预测与插值。兼顾键盘和触控，卸载时清理监听、定时器和场景。 |
 | 战绩 | [database](packages/database/index.ts)、[schema.prisma](packages/database/prisma/schema.prisma) | 用 Prisma 事务保存结算，按对局 ID 幂等写入。修改 `Record.stats` 的 JSON 结构时兼顾旧战绩读取。 |
 | 部署 | [开发配置](compose.yml)、[生产配置](compose.prod.yml)、[Dockerfile](deploy/docker/Dockerfile)、[网关](deploy/nginx/gateway.conf) | 生产配置复用部分开发服务。变更时对照[系统架构](docs/architecture.md)和[部署指南](docs/deployment.md)。 |
 

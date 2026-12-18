@@ -36,6 +36,43 @@ async function visit(i) {
   await page.getByLabel('道号', { exact: true }).fill(['云中客', '竹间月', '听雨客', '江上雪'][i])
   return page
 }
+async function checkParty([host, mobile, friend, match]) {
+  await button(host, '多人组队')
+  await button(host, '创建房间')
+  const code = await host.locator('.copy strong').innerText()
+  await button(host, '邀请好友')
+  const link = await host.locator('.invitation small').innerText()
+  const target = new URL(link)
+  assert.equal(target.search, '')
+  assert.match(target.hash, /^#invite=[a-f0-9-]{36}$/)
+  await friend.goto(link)
+  await friend.getByText('云中客 邀你同行').waitFor()
+  assert.equal(new URL(friend.url()).hash, '')
+  assert.equal(await host.locator('.seat.empty').count(), 3)
+  await friend.getByRole('dialog').getByLabel('道号').fill('听雨客')
+  await button(friend, '接受邀请')
+  assert.equal(await friend.locator('.copy strong').innerText(), code)
+  await button(mobile, '多人组队')
+  await button(mobile, '公共大厅')
+  await mobile.getByText('当前模式暂无队伍招募').waitFor()
+  await button(host, '公开招募')
+  await host.getByText('公开房间', { exact: true }).waitFor()
+  await button(mobile, '刷新')
+  const listing = mobile.getByRole('button', { name: /云中客.*加入/ })
+  await listing.waitFor()
+  await snap(mobile, 'public-touch')
+  await listing.tap()
+  assert.equal(await mobile.locator('.copy strong').innerText(), code)
+  await button(match, '多人组队')
+  await button(match, '公共大厅')
+  await button(match, '快速匹配')
+  assert.equal(await match.locator('.copy strong').innerText(), code)
+  await host.locator('.seat.empty').waitFor({ state: 'detached' })
+  for (const p of [match, mobile, friend, host]) {
+    await p.locator('.lobby button.text').filter({ hasText: '离开房间' }).click()
+    await p.getByText('单人修炼').waitFor()
+  }
+}
 async function checkRealm(host, mobile) {
   await host.getByRole('button', { name: /秘境寻仙/ }).click()
   await host.getByLabel('秘境种子').fill('2026')
@@ -140,6 +177,7 @@ try {
   assert.ok(await mobile.locator('.manual').evaluate((node) => node.scrollWidth <= node.clientWidth))
   await snap(mobile, 'manual-touch')
   await button(mobile, '关闭')
+  await checkParty(pages)
   await button(host, '多人组队')
   await button(host, '创建房间')
   const code = await host.locator('.copy strong').innerText()
@@ -191,7 +229,7 @@ try {
   await checkRealm(host, mobile)
   await checkPolling()
   assert.deepEqual(errors, [])
-  console.log('Desktop + touch + manual + 4-player room + gameplay + refresh + solo + realm + polling passed')
+  console.log('Desktop + touch + manual + invite + lobby + match + gameplay + solo + realm + polling passed')
 } finally {
   await browser.close()
 }

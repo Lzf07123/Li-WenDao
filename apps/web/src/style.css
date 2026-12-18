@@ -623,6 +623,28 @@ h1 em {
   color: var(--gold);
   user-select: text;
 }
+.recruit,
+.recruit span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.recruit {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin: -10px 0 8px;
+  font: 14px var(--sans);
+  color: var(--soft);
+}
+.recruit button,
+.invitation button {
+  min-height: 40px;
+  color: var(--gold);
+}
+.invitation small {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
 .row,
 .seat,
 .spaced {

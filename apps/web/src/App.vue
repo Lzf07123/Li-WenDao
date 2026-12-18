@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Swords,
   UsersRound,
@@ -16,8 +16,8 @@ import {
   Check,
   Copy,
   UserRound,
-  Plus,
-  DoorOpen,
+  Link2,
+  LockKeyhole,
   ChevronRight,
   Feather,
   Crown,
@@ -53,9 +53,10 @@ import {
   type Evo,
   type GameMode
 } from '../../../packages/game-config'
-import type { Journey } from '../../../packages/protocol'
+import type { Journey, Visibility } from '../../../packages/protocol'
 import {
   room,
+  nickname as name,
   self,
   online,
   host,
@@ -78,17 +79,28 @@ import Archive from './Archive.vue'
 import ReactionSummary from './ReactionSummary.vue'
 import RealmHistory from './RealmHistory.vue'
 import Account from './Account.vue'
+import Party from './Party.vue'
 import { audio, sound } from './sound'
 
 type Page = keyof typeof pages | ''
-const page = ref<Page>(''),
-  code = ref(''),
-  name = ref<string>(localStorage.wdName ?? '云中客')
+const page = ref<Page>('')
+const invite = ref('')
+const inviteLink = computed(() => {
+  if (!room.value?.invite) return ''
+  return location.origin + location.pathname + '#invite=' + room.value.invite
+})
+const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+function readInvite() {
+  if (!location.hash.startsWith('#invite=')) return
+  const token = location.hash.slice('#invite='.length)
+  window.history.replaceState(null, '', location.pathname + location.search)
+  if (room.value) return toast('请先离开当前房间再打开邀请')
+  if (!/^[a-f0-9-]{36}$/.test(token)) return toast('邀请链接格式无效')
+  invite.value = token
+  page.value = 'party'
+}
 const mode = ref<GameMode>('quick')
 const seedText = ref('')
-const realmLabel = computed(() =>
-  mode.value === 'realm' ? '三层秘境 · 约 15～21 分钟' : '青云竹海 · 五分钟渡劫'
-)
 function journeyText(journey: Journey) {
   const seed = '种子 ' + journey.seed
   if (!journey.floors?.length) {
@@ -168,29 +180,24 @@ function roll() {
   ].filter((n) => n !== name.value)
   name.value = pool[Math.floor(Math.random() * pool.length)]
 }
-function submit(action: 'solo' | 'join' | 'host' | 'party') {
+function submit(action: 'solo' | 'host' | 'party' | 'match', visibility: Visibility = 'private') {
   const id = name.value.trim()
   if (!id) return toast('请先写下道号')
-  localStorage.wdName = id
   if (action === 'party') {
     page.value = 'party'
     return
   }
-  if (action === 'join') {
-    if (!/^\d{6}$/.test(code.value)) return toast('请输入六位房间码')
-    send('room:join', { name: id, code: code.value, ...selection.value })
-  } else {
-    let seed: number | undefined
-    if (mode.value === 'realm' && seedText.value) {
-      seed = Number(seedText.value)
-      if (!/^\d+$/.test(seedText.value) || !isSeed(seed)) return toast('秘境种子须为 0～4294967295 的整数')
-    }
-    send('room:create', { name: id, solo: action === 'solo', mode: mode.value, seed, ...selection.value })
+  let seed: number | undefined
+  if (mode.value === 'realm' && seedText.value) {
+    seed = Number(seedText.value)
+    if (!/^\d+$/.test(seedText.value) || !isSeed(seed)) return toast('秘境种子须为 0～4294967295 的整数')
   }
+  const setup = { name: id, mode: mode.value, seed, ...selection.value }
+  if (action === 'match') send('room:match', setup)
+  else send('room:create', { ...setup, visibility, solo: action === 'solo' })
 }
-async function copyRoom() {
+async function copyRoom(text: string, label: string) {
   try {
-    const text = room.value!.code
     if (navigator.clipboard) await navigator.clipboard.writeText(text)
     else {
       const el = document.createElement('textarea')
@@ -201,9 +208,9 @@ async function copyRoom() {
       el.remove()
       if (!ok) throw Error()
     }
-    toast('房间码已复制')
+    toast(label + '已复制')
   } catch {
-    toast('请手动复制房间码')
+    toast('请手动复制' + label)
   }
 }
 function showHistory() {
@@ -228,10 +235,12 @@ watch(
   () => room.value?.phase,
   () => {
     page.value = ''
-    code.value = ''
+    invite.value = ''
   }
 )
 onMounted(() => {
+  readInvite()
+  window.addEventListener('hashchange', readInvite)
   window.setTimeout(() => {
     import('./field').catch(() => {})
   }, 1300)
@@ -244,6 +253,7 @@ onMounted(() => {
   })
   document.addEventListener('fullscreenchange', () => (fs.value = !!document.fullscreenElement))
 })
+onUnmounted(() => window.removeEventListener('hashchange', readInvite))
 </script>
 
 <template>
@@ -367,10 +377,37 @@ onMounted(() => {
       <p v-if="room.mode === 'realm'" class="hint">
         三层同行 · 投票选路 · {{ room.seed === undefined ? '随机路线' : '种子 ' + room.seed }}
       </p>
-      <button class="copy" @click="copyRoom">
+      <button class="copy" @click="copyRoom(room.code, '房间码')">
         房间码 <strong>{{ room.code }}</strong
         ><Copy :size="18" />
       </button>
+      <div class="recruit">
+        <span v-if="room.visibility === 'public'"><UsersRound :size="16" />公开房间</span>
+        <span v-else><LockKeyhole :size="16" />私人房间</span>
+        <button
+          v-if="host"
+          :disabled="busy"
+          @click="send('room:visibility', room.visibility === 'public' ? 'private' : 'public')"
+        >
+          {{ room.visibility === 'public' ? '转为私人' : '公开招募' }}
+        </button>
+        <button
+          v-if="host && !inviteLink"
+          :disabled="busy || room.members.length === 4"
+          @click="send('room:invite', true)"
+        >
+          <Link2 :size="15" />邀请好友
+        </button>
+      </div>
+      <div v-if="host && inviteLink" class="record invitation">
+        <div class="row">
+          <button @click="copyRoom(inviteLink, '邀请链接')"><Copy :size="15" />复制邀请链接</button>
+          <button :disabled="busy" @click="send('room:invite', false)">撤销邀请</button>
+        </div>
+        <small>{{ inviteLink }}</small>
+        <p v-if="loopback">当前地址仅限本机。跨设备请改用局域网地址，或分享房间码。</p>
+        <p v-else>请只发给好友。开局、房主离线或撤销后链接失效。</p>
+      </div>
       <div class="seats">
         <div v-for="(s, i) in seats" :key="i" class="seat" :class="{ empty: !s }">
           <template v-if="s">
@@ -388,7 +425,9 @@ onMounted(() => {
         </div>
       </div>
       <button class="text" @click="page = 'loadout'">更换门派和法宝 <ChevronRight :size="16" /></button>
-      <p class="hint">将房间码告诉同一局域网的道友，最多四人同行</p>
+      <p class="hint">
+        {{ room.visibility === 'public' ? '公开招募中，满员或重连时暂时隐藏' : '仅凭房间码或好友邀请加入' }}
+      </p>
       <button v-if="host" class="banner gold" @click="send('game:start')" :disabled="!allReady">
         <Swords />{{ allReady ? '进入秘境' : '等待准备' }}
       </button>
@@ -455,21 +494,15 @@ onMounted(() => {
         <Loadout v-if="page === 'loadout'" @close="page = ''" />
         <Archive v-if="page === 'archive'" />
         <Account v-if="page === 'account'" />
-        <template v-if="page === 'party'">
-          <p class="hint">{{ realmLabel }} · 1 至 4 人</p>
-          <button class="banner gold" @click="submit('host')"><Plus />创建房间</button>
-          <div class="separator">或输入房间码加入</div>
-          <input
-            class="code"
-            v-model="code"
-            placeholder="六位房间码"
-            aria-label="房间码"
-            maxlength="6"
-            inputmode="numeric"
-            @keyup.enter="submit('join')"
-          />
-          <button class="banner" @click="submit('join')"><DoorOpen />加入房间</button>
-        </template>
+        <Party
+          v-if="page === 'party'"
+          :mode="mode"
+          :seed-text="seedText"
+          :invite="invite"
+          @create="submit('host', $event)"
+          @match="submit('match')"
+          @dismiss="invite = ''"
+        />
         <template v-if="page === 'help'">
           <h3>一 · 入道</h3>
           <p>
@@ -483,7 +516,8 @@ onMounted(() => {
           </p>
           <h3>三 · 同行</h3>
           <p>
-            同一局域网内创建房间，分享六位房间码。灵气与功法各自独立。回春诀能为活着的道友疗伤，靠近倒地道友三秒可救援。
+            私人房间可分享六位房间码或邀请链接。公共大厅可选队伍，也能快速匹配。全员准备后房主开局。
+            灵气与功法各自独立。回春诀能为活着的道友疗伤，靠近倒地道友三秒可救援。
           </p>
           <h3>四 · 五行相生</h3>
           <p>
