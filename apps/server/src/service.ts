@@ -2,6 +2,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import Fastify from 'fastify'
 import { Server, type Socket } from 'socket.io'
 import { Battle } from '../../../packages/game-core'
+import { operations, type OperationsStore, type Settings } from './operations'
 import {
   defaultSect,
   GRACE,
@@ -10,6 +11,7 @@ import {
   isSect,
   RATE,
   relics,
+  reportReasons,
   RULESET_VERSION,
   type GameMode,
   type Loadout
@@ -30,7 +32,7 @@ import type {
   Visibility
 } from '../../../packages/protocol'
 
-interface Store {
+interface Store extends OperationsStore {
   ping(): Promise<void>
   save(result: Result): Promise<void>
   history(id: string): Promise<Result[]>
@@ -41,7 +43,11 @@ interface Store {
 }
 type Identity = { id: string; profile: Profile }
 type Peer = Socket<Requests, Notices, {}, Identity>
-type Session = Room & { game?: Battle; listing?: string }
+type Session = Room & {
+  game?: Battle
+  listing?: string
+  run?: { started: Date; disconnected: Set<string> }
+}
 type Client = { peer?: Peer; room?: Session; timer?: NodeJS.Timeout; lastInput?: number; snapshot?: Frame }
 const lobbyRequests = new Set([
   'room:create',
@@ -50,6 +56,7 @@ const lobbyRequests = new Set([
   'room:preview',
   'room:list',
   'room:loadout',
+  'player:report',
   'account:sync'
 ])
 const validKey = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{48}$/.test(v)
@@ -86,7 +93,7 @@ function available(s: Session) {
   return s.phase === 'lobby' && s.members.length < 4 && s.members.every((m) => m.online)
 }
 
-export function service(store: Store, graceMs = GRACE * 1000) {
+export function service(store: Store, graceMs = GRACE * 1000, settings: Settings = { capacity: 4 }) {
   const app = Fastify({
     logger: process.env.NODE_ENV !== 'test',
     logController: new Fastify.LogController({ disableRequestLogging: true })
@@ -106,6 +113,34 @@ export function service(store: Store, graceMs = GRACE * 1000) {
   const clients = new Map<string, Client>()
   const pollingInputs = new Map<string, (input: Input) => void>()
   const rooms = new Map<string, Session>()
+  const occupied = () => [...rooms.values()].reduce((n, room) => n + room.members.length, 0)
+  const full = () => occupied() >= settings.capacity
+  const fullMessage = '服务器席位已满，请稍后再试'
+  const ops = operations(app, store, settings, () => ({
+    online: io.sockets.sockets.size,
+    rooms: rooms.size,
+    occupied: occupied(),
+    active: new Set([...rooms.values()].flatMap((s) => (s.phase === 'play' && s.game ? [s.game.id] : [])))
+  }))
+  let stopping = false
+  function recordRun(s: Session) {
+    const { game, run } = s
+    if (!game || !run) return
+    const result = game.result
+    const team = result && result.team.length > 1 ? result.team : []
+    ops.track({
+      id: game.id,
+      started: run.started,
+      realm: !!game.realm,
+      sects: game.heroes.map((p) => p.sect),
+      disconnected: run.disconnected.size,
+      outcome: result ? (result.won ? 'won' : 'lost') : s.members.length ? 'playing' : 'abandoned',
+      failure: result && !result.won ? result.reason : null,
+      saves: team.reduce((n, p) => n + p.saves, 0),
+      healing: team.reduce((n, p) => n + p.healing, 0),
+      assists: team.flatMap((p) => p.reactions).reduce((n, r) => n + (r.assist ? r.count : 0), 0)
+    })
+  }
   let nextStream = 0
   // A reconnect must see its own committed binding and achievements. Unrelated rooms need not wait.
   const writes = new Map<string, Promise<void>>()
@@ -174,8 +209,10 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     }
     s.members = s.members.filter((m) => m.id !== id)
     ensureHost(s)
-    if (!s.members.length) rooms.delete(s.code)
-    else broadcast(s)
+    if (!s.members.length) {
+      if (s.phase === 'play') recordRun(s)
+      rooms.delete(s.code)
+    } else broadcast(s)
     c.peer?.emit('room:state', null)
   }
   function resetPartyInputs(game: Battle) {
@@ -192,6 +229,8 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     s.phase = 'play'
     const seed = s.mode === 'realm' ? (s.seed ?? randomInt(0x100000000)) : undefined
     s.game = new Battle(randomUUID(), s.members, undefined, seed)
+    s.run = { started: new Date(), disconnected: new Set() }
+    recordRun(s)
     resetPartyInputs(s.game)
     app.log.info(
       { battleId: s.game.id, version: RULESET_VERSION, players: s.members.length, mode: s.mode, seed },
@@ -203,6 +242,10 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     const m = s.members.find((m) => m.id === id)!
     m.online = value
     if (!value) m.ready = false
+    if (!value && !stopping && s.phase === 'play' && s.run && !s.run.disconnected.has(id)) {
+      s.run.disconnected.add(id)
+      recordRun(s)
+    }
     const hero = s.game?.heroes.find((h) => h.id === id)
     if (hero && s.game) {
       if (!value) s.game.realm?.disconnect(id)
@@ -371,6 +414,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       if (seed !== undefined && (mode !== 'realm' || !isSeed(seed))) return ack('秘境种子无效')
       const choice = loadout(req, sock.data.profile)
       if (typeof choice === 'string') return ack(choice)
+      if (full()) return ack(fullMessage)
       if (action === 'match') {
         const target = publicRooms(mode).find((s) => s.seed === seed)
         if (target) {
@@ -439,6 +483,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       }
       if (s.phase !== 'lobby') return ack('对局已开始或正在结算')
       if (s.members.length >= 4) return ack('房间已满')
+      if (full()) return ack(fullMessage)
       const choice = loadout(req, sock.data.profile)
       if (typeof choice === 'string') return ack(choice)
       attach(s, name, choice)
@@ -482,6 +527,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       if (s.members.length === 1) start(s)
       else {
         s.game = undefined
+        s.run = undefined
         s.phase = 'lobby'
         for (const m of s.members) m.ready = m.id === s.host
         broadcast(s)
@@ -489,6 +535,32 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       ack()
     })
     sock.on('player:input', receiveInput)
+    let reporting = false
+    sock.on('player:report', async (req, ack) => {
+      if (
+        typeof req?.battle !== 'string' ||
+        !/^[a-f0-9-]{36}$/.test(req.battle) ||
+        typeof req.target !== 'string' ||
+        !/^[a-f0-9]{24}$/.test(req.target) ||
+        req.target === id ||
+        typeof req.reason !== 'string' ||
+        !Object.hasOwn(reportReasons, req.reason)
+      ) return ack('请选择同局道友和有效的举报原因')
+      if (reporting) return ack('举报正在提交')
+      reporting = true
+      try {
+        await writes.get(id)
+        const status = await store.report(id, req)
+        if (status === 'invalid') return ack('仅能举报已保存战绩中的同局道友')
+        if (status === 'duplicate') return ack('本局已举报过该道友')
+        ack()
+      } catch {
+        ops.storageError('report')
+        ack('举报未保存，请稍后重试')
+      } finally {
+        reporting = false
+      }
+    })
     sock.on('route:vote', (req, ack) => {
       const game = c.room?.game
       const p = game?.heroes.find((h) => h.id === id)
@@ -558,6 +630,7 @@ export function service(store: Store, graceMs = GRACE * 1000) {
       if (g.result) {
         s.phase = 'end'
         const result = g.result
+        recordRun(s)
         app.log.info(
           {
             battleId: result.id,
@@ -573,8 +646,8 @@ export function service(store: Store, graceMs = GRACE * 1000) {
           async () => {
             try {
               await store.save(result)
-            } catch (err) {
-              app.log.error({ err, battleId: result.id }, 'battle save failed')
+            } catch {
+              ops.storageError('battle')
               for (const m of s.members) clients.get(m.id)?.peer?.emit('notice', '战绩保存失败')
               return
             }
@@ -614,10 +687,12 @@ export function service(store: Store, graceMs = GRACE * 1000) {
     rooms,
     tick,
     async close() {
+      stopping = true
       clearInterval(timer)
       io.close()
       await app.close()
       await Promise.all(writes.values())
+      await ops.close()
       for (const c of clients.values()) clearTimeout(c.timer)
     }
   }

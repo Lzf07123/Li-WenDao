@@ -37,6 +37,39 @@ model Record {
   battle   Battle @relation(fields: [battleId], references: [id])
   player   Cultivator @relation(fields: [playerId], references: [id])
   stats    Json
+  reported Report[] @relation("Reported")
+  filed    Report[] @relation("Filed")
   @@id([battleId, playerId])
   @@index([playerId])
+}
+
+model Report {
+  id         String   @id @default(uuid())
+  battleId   String
+  reporterId String
+  targetId   String
+  target     Record   @relation("Reported", fields: [battleId, targetId], references: [battleId, playerId])
+  reporter   Record   @relation("Filed", fields: [battleId, reporterId], references: [battleId, playerId])
+  reason     String
+  created    DateTime @default(now())
+  decision   String?
+  reviewed   DateTime?
+
+  @@unique([battleId, reporterId, targetId])
+  @@index([decision, created])
+}
+
+model Run {
+  id           String   @id
+  started      DateTime
+  realm        Boolean
+  sects        String[]
+  disconnected Int
+  outcome      String
+  failure      String?
+  saves        Int
+  healing      Int
+  assists      Int
+
+  @@index([started])
 }

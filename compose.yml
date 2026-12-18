@@ -28,7 +28,10 @@ services:
       postgres: {condition: service_healthy}
   server:
     <<: *dev
-    environment: *db
+    environment:
+      <<: *db
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      MAX_PLAYERS: ${MAX_PLAYERS:-4}
     command: npm run dev:server
     depends_on:
       migrate: {condition: service_completed_successfully}

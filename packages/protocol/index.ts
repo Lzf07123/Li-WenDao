@@ -1,4 +1,14 @@
-import type { Achievement, Art, Branch, GameMode, Loadout, Reaction, RealmNode } from '../game-config'
+import type {
+  Achievement,
+  Art,
+  Branch,
+  GameMode,
+  Loadout,
+  Reaction,
+  RealmNode,
+  reportReasons,
+  Sect
+} from '../game-config'
 export type Pt = { x: number; y: number }
 export type Input = Pt &
   ({ stream: number; seq: number; at?: never } | { stream?: never; seq?: never; at?: number })
@@ -115,6 +125,46 @@ export type Frame = {
   ticket: number
 }
 export type Reply = (error?: string) => void
+export type PlayerReport = { battle: string; target: string; reason: keyof typeof reportReasons }
+export type Decision = 'confirmed' | 'dismissed'
+export type ReportItem = PlayerReport & {
+  id: string
+  created: string
+  decision: Decision | null
+  reviewed: string | null
+  name: string
+  slot: number
+  kills: number
+  saves: number
+  left: boolean
+}
+export type Metrics = {
+  started: number
+  playing: number
+  settled: number
+  won: number
+  abandoned: number
+  interrupted: number
+  players: number
+  disconnected: number
+  sects: Record<Sect, number>
+  saves: number
+  healing: number
+  assists: number
+  failures: Record<string, number>
+}
+export type Dashboard = {
+  version: string
+  at: string
+  online: number
+  rooms: number
+  occupied: number
+  capacity: number
+  metrics: Record<GameMode | 'all', Metrics>
+  pending: number
+  reports: ReportItem[]
+  alerts: string[]
+}
 export interface Requests {
   'account:bind': (args: { key: string; preferences?: Preferences }, ack: Reply) => void
   'account:sync': (args: Preferences, ack: Reply) => void
@@ -131,6 +181,7 @@ export interface Requests {
   'game:start': (ack: Reply) => void
   'game:again': (ack: Reply) => void
   'player:input': (move: Input) => void
+  'player:report': (args: PlayerReport, ack: Reply) => void
   'skill:choose': (args: { art: Art; ticket: number }, ack: Reply) => void
   'route:vote': (args: RouteVote, ack: Reply) => void
   history: (ack: (rows: Result[]) => void) => void

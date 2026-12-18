@@ -16,7 +16,10 @@ services:
       postgres: {condition: service_healthy}
   server:
     build: {<<: *build, target: server}
-    environment: *db
+    environment:
+      <<: *db
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      MAX_PLAYERS: ${MAX_PLAYERS:-4}
     restart: unless-stopped
     depends_on:
       migrate: {condition: service_completed_successfully}

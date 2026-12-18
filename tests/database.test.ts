@@ -27,6 +27,7 @@ beforeAll(async () => {
     INSERT INTO "Account" ("playerId","keyHash") VALUES ('bound','existing');
   `)
   await migrate('20261218000000_account_preferences')
+  await migrate('20261218010000_operations')
   await server.start()
   db = database(`postgresql://postgres@${server.getServerConn()}/postgres`)
   await db.ping()
@@ -177,4 +178,50 @@ it('rolls back a partial settlement and allows the original battle ID to be retr
   await db.save(result)
   expect(await db.history(player.id)).toEqual([result])
   expect((await db.profile(player.id)).achievements).toEqual(['study', 'hunt'])
+})
+
+it('同局举报验证双方战绩，防止重复提交和覆盖审核结论', async () => {
+  const g = demo(2)
+  for (const p of g.heroes) p.hp = 0
+  g.step()
+  const result = { ...g.result!, id: 'reported' }
+  await db.save(result)
+  const [a, b] = result.team
+  const report = { battle: result.id, target: b.id, reason: 'idle' } as const
+  expect(await db.report(b.id, report)).toBe('invalid')
+  expect(await db.report('legacy', report)).toBe('invalid')
+  expect(await db.report(a.id, { ...report, target: 'legacy' })).toBe('invalid')
+  expect(await db.report(a.id, { ...report, battle: 'old' })).toBe('invalid')
+  expect(await db.report(a.id, report)).toBe('created')
+  expect(await db.report(a.id, { ...report, reason: 'cheat' })).toBe('duplicate')
+  expect(await db.pendingReports()).toBe(1)
+  const [item] = await db.reports()
+  expect(item).toMatchObject({ ...report, name: b.name, slot: b.slot, decision: null, reviewed: null })
+  expect(item).not.toHaveProperty('reporterId')
+  expect(await db.review(item.id, 'dismissed')).toBe(true)
+  expect(await db.review(item.id, 'confirmed')).toBe(false)
+  expect(await db.report(a.id, report)).toBe('duplicate')
+  expect(await db.pendingReports()).toBe(0)
+  expect(await db.reports()).toEqual([{ ...item, decision: 'dismissed', reviewed: expect.any(String) }])
+})
+
+it('运营统计按开局时间筛选，一局从开场、掉线到结算只保留一份', async () => {
+  const run = {
+    id: 'sample',
+    started: new Date('2026-12-18T00:00:00Z'),
+    realm: true,
+    sects: ['baihua', 'longhu'],
+    outcome: 'playing',
+    disconnected: 0,
+    failure: null,
+    saves: 0,
+    healing: 0,
+    assists: 0
+  }
+  await db.track({ ...run, id: 'earlier', started: new Date(run.started.getTime() - 1) })
+  await db.track(run)
+  await db.track({ ...run, disconnected: 1 })
+  const settled = { ...run, outcome: 'lost', failure: '全队倒下', disconnected: 1, assists: 2 }
+  await db.track(settled)
+  expect(await db.runs(run.started)).toEqual([settled])
 })

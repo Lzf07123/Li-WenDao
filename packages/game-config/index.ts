@@ -1,4 +1,10 @@
-export const RULESET_VERSION = '0.9.0-dev'
+export const RULESET_VERSION = '1.0.0'
+export const reportReasons = {
+  name: '道号不当',
+  idle: '消极参战',
+  disrupt: '恶意干扰',
+  cheat: '疑似作弊'
+} as const
 export const SIZE = 1920,
   EDGE = 128,
   MID = SIZE / 2
