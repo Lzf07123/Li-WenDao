@@ -20,10 +20,16 @@ type Paint = {
   dir: () => LocalInput
   details: () => boolean
   motion: () => boolean
+  powerSaving?: boolean
 }
 type PlayerSprite = Phaser.GameObjects.Image & { gait?: number; phase?: number }
 type Animated = Effect & { born: number }
 const TAU = Math.PI * 2
+const enemyWidths = [45, 65, 56, 91, 166]
+const motes = Array.from({ length: 54 }, (_, index) => {
+  const i = index + 1
+  return { i, x: (i * 509) % SIZE, y: (i * 97) % SIZE }
+})
 // Pixel cuts in the six-frame painted atlas (x,y,w,h).
 const cuts = [
   [16, 35, 507, 427],
@@ -35,6 +41,14 @@ const cuts = [
 ]
 const cap = (x: number, low: number, high: number) => Math.min(high, Math.max(low, x))
 const lerp = (a: number, b: number, k: number) => a + k * (b - a)
+function inView(view: Phaser.Geom.Rectangle, p: Pt, margin: number) {
+  return (
+    p.x >= view.left - margin &&
+    p.x <= view.right + margin &&
+    p.y >= view.top - margin &&
+    p.y <= view.bottom + margin
+  )
+}
 const point = (c: CanvasRenderingContext2D, p: Pt, r: number, color: string, stroke = false) => {
   c.beginPath()
   c.arc(p.x, p.y, r, 0, TAU)
@@ -190,6 +204,7 @@ function effects(c: CanvasRenderingContext2D, f: Animated, t: number, details: b
 export function mount(parent: HTMLElement, source: Paint) {
   class Field extends Phaser.Scene {
     units = new Map<string | number, PlayerSprite>()
+    visibleArea = new Phaser.Geom.Rectangle()
     spare: PlayerSprite[] = []
     live = new Set<string | number>()
     shadows!: Phaser.GameObjects.Graphics
@@ -276,20 +291,13 @@ export function mount(parent: HTMLElement, source: Paint) {
         this.eventsFx.push(...f.fx.map((e) => ({ ...e, born: t })))
         if (f.fx.some((e) => e.value && e.kind !== 'heal')) sound('hit')
       }
-      this.eventsFx = this.eventsFx.filter((fx) => t - fx.born < 450)
+      if (this.eventsFx.length) this.eventsFx = this.eventsFx.filter((fx) => t - fx.born < 450)
       this.shadows.clear().fillStyle(0x000d14, 0.43)
       this.live.clear()
       const local = source.me()
       const dir = source.dir()
       this.movement.update(t, f, local, dir)
       for (const p of f.players) this.actor(p, 0, 79, p.id === local?.id ? dir : undefined)
-      for (const e of f.enemies) this.actor(e, e.kind + 1, [45, 65, 56, 91, 166][e.kind])
-      this.units.forEach((img, id) => {
-        if (!this.live.has(id)) {
-          this.units.delete(id)
-          this.spare.push(img.setVisible(false))
-        }
-      })
       const cam = this.cameras.main
       const own = this.units.get(local?.id || '')
       cam.setZoom(
@@ -300,12 +308,30 @@ export function mount(parent: HTMLElement, source: Paint) {
         )
       )
       cam.centerOn(own?.x ?? MID, own?.y ?? MID)
+      // Phaser 渲染前才更新 worldView。用已限制在地图内的滚动位置计算本帧范围。
+      this.visibleArea.setTo(
+        cam.scrollX + (cam.width - cam.displayWidth) / 2,
+        cam.scrollY + (cam.height - cam.displayHeight) / 2,
+        cam.displayWidth,
+        cam.displayHeight
+      )
+      for (const e of f.enemies) {
+        // 为精灵、血条和插值留出余量。蛟王突进时始终保留原有插值。
+        if (e.kind === 4 || inView(this.visibleArea, e, 120)) this.actor(e, e.kind + 1, enemyWidths[e.kind])
+      }
+      this.units.forEach((img, id) => {
+        if (!this.live.has(id)) {
+          this.units.delete(id)
+          this.spare.push(img.setVisible(false))
+        }
+      })
     }
     foreground() {
       const f = this.current
       if (!f) return
       const c = this.game.canvas.getContext('2d')!
       const camera = this.cameras.main
+      const view = camera.worldView
       const t = this.now * 0.001
       c.save()
       // worldView 会取整，用镜头的浮点中心让前景与精灵保持对齐。
@@ -333,9 +359,10 @@ export function mount(parent: HTMLElement, source: Paint) {
         point(c, z, z.r, '#ff907a', true)
         point(c, z, Math.max(0, z.r * (1 - (z.until - f.time) / 1.2)), '#ff432d92')
       }
-      for (const d of f.drops) gem(c, d)
+      for (const d of f.drops) if (inView(view, d, 9)) gem(c, d)
       for (const shot of f.shots) {
         const s = this.movement.shot(shot)
+        if (!inView(view, s, 11)) continue
         point(c, s, 10, '#e6593a')
         point(c, s, 6, '#fff29d')
       }
@@ -361,6 +388,8 @@ export function mount(parent: HTMLElement, source: Paint) {
           c.stroke()
         }
       }
+      // 在窄屏上地图会缩小，道号和救援提示仍要能辨认。
+      const nameSize = Math.max(14, Math.ceil(11 / camera.zoom))
       for (const p of f.players) {
         const img = this.units.get(p.id)
         if (!img) continue
@@ -395,9 +424,9 @@ export function mount(parent: HTMLElement, source: Paint) {
         c.lineWidth = 3
         c.strokeStyle = '#03121d'
         c.fillStyle = tints[p.slot]
-        c.font = 'bold 14px sans-serif'
-        c.strokeText(text, img.x, img.y - 56)
-        c.fillText(text, img.x, img.y - 56)
+        c.font = `bold ${nameSize}px sans-serif`
+        c.strokeText(text, img.x, img.y - 56, 150)
+        c.fillText(text, img.x, img.y - 56, 150)
         if (!mine) {
           c.fillStyle = '#021820'
           c.fillRect(img.x - 26, img.y - 50, 52, 5)
@@ -405,9 +434,12 @@ export function mount(parent: HTMLElement, source: Paint) {
           c.fillRect(img.x - 26, img.y - 50, (52 * p.hp) / p.max, 4)
         }
       }
-      for (const fx of this.eventsFx) effects(c, fx, this.now, source.details())
+      const details = source.details()
+      for (const fx of this.eventsFx) {
+        // 连线可能穿过视野，雷光则会从目标上方 265 步处劈下。
+        if (fx.from || inView(view, fx, Math.max(280, (fx.r ?? 0) + 4))) effects(c, fx, this.now, details)
+      }
       // Off-camera threats and downed teammates still need to be discoverable.
-      const view = camera.worldView
       const marker = (p: Pt, name: string, color: string) => {
         if (view.contains(p.x, p.y)) return
         const dx = p.x - view.centerX,
@@ -415,6 +447,8 @@ export function mount(parent: HTMLElement, source: Paint) {
         const k = Math.min((view.width * 0.38) / Math.abs(dx), (view.height * 0.31) / Math.abs(dy))
         c.save()
         c.translate(view.centerX + dx * k, view.centerY + dy * k)
+        const scale = Math.max(1, 0.72 / camera.zoom)
+        c.scale(scale, scale)
         c.font = 'bold 17px sans-serif'
         c.lineWidth = 4
         c.strokeStyle = '#05202d'
@@ -436,16 +470,10 @@ export function mount(parent: HTMLElement, source: Paint) {
         for (const [i, seal] of seals.entries()) if (!trial.occupied[i]) marker(seal, '阵眼', '#ffdc86')
       for (const p of f.players) if (!p.hp && p.online) marker(p, '救援', tints[p.slot])
       if (source.motion())
-        for (let i = 1; i <= 54; i++) {
-          point(
-            c,
-            {
-              x: ((i * 509) % SIZE) + Math.sin(t + i) * 12,
-              y: ((i * 97) % SIZE) + Math.sin(t * 0.8 + i * 3) * 27
-            },
-            1.6,
-            '#ffdc78b3'
-          )
+        for (const mote of motes) {
+          if (!inView(view, mote, 30)) continue
+          const { x, y, i } = mote
+          point(c, { x: x + Math.sin(t + i) * 12, y: y + Math.sin(t * 0.8 + i * 3) * 27 }, 1.6, '#ffdc78b3')
         }
       c.restore()
     }
@@ -459,7 +487,7 @@ export function mount(parent: HTMLElement, source: Paint) {
     scene: Field,
     audio: { noAudio: true },
     input: { keyboard: false, mouse: false, touch: false },
-    fps: { target: 60 }
+    fps: { target: 60, limit: source.powerSaving ? 30 : 0 }
   })
   // 旋转屏幕时 Phaser 可能先用旧尺寸刷新，再更新容器缓存，导致画布落后一次旋转。
   const resize = new ResizeObserver(() => {

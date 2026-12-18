@@ -9,6 +9,7 @@ import {
   Dices,
   Volume2,
   VolumeX,
+  LogOut,
   Settings,
   Maximize,
   Minimize,
@@ -140,7 +141,9 @@ function journeyText(journey: Journey) {
 const volume = ref(Number(localStorage.wdVol ?? 40)),
   muted = ref(localStorage.wdMute === 'yes')
 const detail = ref(localStorage.wdDetail !== 'off'),
-  motion = ref(localStorage.wdMotion !== 'off')
+  motion = ref(localStorage.wdMotion !== 'off'),
+  powerSaving = ref(localStorage.wdPowerSaving === 'on'),
+  rightStick = ref(localStorage.wdRightStick === 'on')
 const playing = computed(() => room.value?.phase === 'play')
 const lobby = computed(() => room.value?.phase === 'lobby')
 const fs = ref(false),
@@ -242,11 +245,13 @@ function escape() {
   }
   if (playing.value) page.value = 'quit'
 }
-watch([muted, volume, detail, motion], () => {
+watch([muted, volume, detail, motion, powerSaving, rightStick], () => {
   localStorage.wdMute = muted.value ? 'yes' : 'no'
   localStorage.wdVol = volume.value
   localStorage.wdDetail = detail.value ? 'on' : 'off'
   localStorage.wdMotion = motion.value ? 'on' : 'off'
+  localStorage.wdPowerSaving = powerSaving.value ? 'on' : 'off'
+  localStorage.wdRightStick = rightStick.value ? 'on' : 'off'
   unlock()
 })
 watch(
@@ -281,11 +286,21 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
       <div class="lights" v-if="motion"><i v-for="(style, n) in motes" :key="n" :style="style" /></div>
       <div v-if="room" class="shade"></div>
     </template>
-    <Arena v-else :detail="detail" :motion="motion" :covered="!!page" @exit="page = 'quit'" />
+    <Arena
+      v-else
+      :detail="detail"
+      :motion="motion"
+      :covered="!!page"
+      :right-stick="rightStick"
+      :power-saving="powerSaving"
+    />
 
     <nav class="tools" aria-label="游戏控制">
       <button class="disc" v-if="!playing" aria-label="玩法指南" title="玩法指南" @click="page = 'help'">
         <CircleHelp />
+      </button>
+      <button class="disc" v-else aria-label="退出秘境" title="退出秘境" @click="page = 'quit'">
+        <LogOut />
       </button>
       <button
         class="disc"
@@ -301,9 +316,8 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
     </nav>
     <footer v-if="!playing">
       <div class="status">
-        <Signal :class="online ? 'green' : 'red'" :size="16" />{{ online ? '已连接' : '连接中…' }}<b /> v{{
-          RULESET_VERSION
-        }}
+        <Signal :class="online ? 'green' : 'red'" :size="16" />{{ online ? '已连接' : '连接中…' }}
+        <b class="version" /><span class="version">v{{ RULESET_VERSION }}</span>
         <template v-if="!room">
           <b />
           <button aria-label="修行账号" @click="page = 'account'">
@@ -392,63 +406,65 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
     <section class="panel lobby" v-else-if="lobby">
       <button class="back" aria-label="离开房间" @click="send('room:leave')"><ArrowLeft /></button>
       <h2>{{ room.mode === 'realm' ? '秘境寻仙' : '青云竹海' }}</h2>
-      <p v-if="room.mode === 'realm'" class="hint">
-        三层同行 · 投票选路 · {{ room.seed === undefined ? '随机路线' : '种子 ' + room.seed }}
-        <button v-if="room.seed !== undefined" class="text" @click="openMap(room.seed)">
-          <MapIcon :size="16" />查看分支图
+      <div class="roomBody">
+        <p v-if="room.mode === 'realm'" class="hint">
+          三层同行 · 投票选路 · {{ room.seed === undefined ? '随机路线' : '种子 ' + room.seed }}
+          <button v-if="room.seed !== undefined" class="text" @click="openMap(room.seed)">
+            <MapIcon :size="16" />查看分支图
+          </button>
+        </p>
+        <button class="copy" @click="copyRoom(room.code, '房间码')">
+          房间码 <strong>{{ room.code }}</strong
+          ><Copy :size="18" />
         </button>
-      </p>
-      <button class="copy" @click="copyRoom(room.code, '房间码')">
-        房间码 <strong>{{ room.code }}</strong
-        ><Copy :size="18" />
-      </button>
-      <div class="recruit">
-        <span v-if="room.visibility === 'public'"><UsersRound :size="16" />公开房间</span>
-        <span v-else><LockKeyhole :size="16" />私人房间</span>
-        <button
-          v-if="host"
-          :disabled="busy"
-          @click="send('room:visibility', room.visibility === 'public' ? 'private' : 'public')"
-        >
-          {{ room.visibility === 'public' ? '转为私人' : '公开招募' }}
-        </button>
-        <button
-          v-if="host && !inviteLink"
-          :disabled="busy || room.members.length === 4"
-          @click="send('room:invite', true)"
-        >
-          <Link2 :size="15" />邀请好友
-        </button>
-      </div>
-      <div v-if="host && inviteLink" class="record invitation">
-        <div class="row">
-          <button @click="copyRoom(inviteLink, '邀请链接')"><Copy :size="15" />复制邀请链接</button>
-          <button :disabled="busy" @click="send('room:invite', false)">撤销邀请</button>
+        <div class="recruit">
+          <span v-if="room.visibility === 'public'"><UsersRound :size="16" />公开房间</span>
+          <span v-else><LockKeyhole :size="16" />私人房间</span>
+          <button
+            v-if="host"
+            :disabled="busy"
+            @click="send('room:visibility', room.visibility === 'public' ? 'private' : 'public')"
+          >
+            {{ room.visibility === 'public' ? '转为私人' : '公开招募' }}
+          </button>
+          <button
+            v-if="host && !inviteLink"
+            :disabled="busy || room.members.length === 4"
+            @click="send('room:invite', true)"
+          >
+            <Link2 :size="15" />邀请好友
+          </button>
         </div>
-        <small>{{ inviteLink }}</small>
-        <p v-if="loopback">当前地址仅限本机。跨设备请改用局域网地址，或分享房间码。</p>
-        <p v-else>请只发给好友。开局、房主离线或撤销后链接失效。</p>
-      </div>
-      <div class="seats">
-        <div v-for="(s, i) in seats" :key="i" class="seat" :class="{ empty: !s }">
-          <template v-if="s">
-            <div class="avatar" :class="'a' + i"></div>
-            <div class="seat-name">
-              <span :style="{ color: tints[i] }">{{ s.name }}{{ s.id === self ? ' (我)' : '' }}</span>
-              <small>{{ sects[s.sect].name }}{{ s.relic ? ' · ' + relics[s.relic].name : '' }}</small>
-            </div>
-            <Crown v-if="room.host === s.id" :size="18" />
-            <small :class="{ green: s.ready }">{{
-              !s.online ? '重连中' : s.ready ? '已准备' : '未准备'
-            }}</small>
-          </template>
-          <template v-else><UserRound :size="20" />等待道友加入</template>
+        <div v-if="host && inviteLink" class="record invitation">
+          <div class="row">
+            <button @click="copyRoom(inviteLink, '邀请链接')"><Copy :size="15" />复制邀请链接</button>
+            <button :disabled="busy" @click="send('room:invite', false)">撤销邀请</button>
+          </div>
+          <small>{{ inviteLink }}</small>
+          <p v-if="loopback">当前地址仅限本机。跨设备请改用局域网地址，或分享房间码。</p>
+          <p v-else>请只发给好友。开局、房主离线或撤销后链接失效。</p>
         </div>
+        <div class="seats">
+          <div v-for="(s, i) in seats" :key="i" class="seat" :class="{ empty: !s }">
+            <template v-if="s">
+              <div class="avatar" :class="'a' + i"></div>
+              <div class="seat-name">
+                <span :style="{ color: tints[i] }">{{ s.name }}{{ s.id === self ? ' (我)' : '' }}</span>
+                <small>{{ sects[s.sect].name }}{{ s.relic ? ' · ' + relics[s.relic].name : '' }}</small>
+              </div>
+              <Crown v-if="room.host === s.id" :size="18" />
+              <small :class="{ green: s.ready }">{{
+                !s.online ? '重连中' : s.ready ? '已准备' : '未准备'
+              }}</small>
+            </template>
+            <template v-else><UserRound :size="20" />等待道友加入</template>
+          </div>
+        </div>
+        <button class="text" @click="page = 'loadout'">更换门派和法宝 <ChevronRight :size="16" /></button>
+        <p class="hint">
+          {{ room.visibility === 'public' ? '公开招募中，满员或重连时暂时隐藏' : '仅凭房间码或好友邀请加入' }}
+        </p>
       </div>
-      <button class="text" @click="page = 'loadout'">更换门派和法宝 <ChevronRight :size="16" /></button>
-      <p class="hint">
-        {{ room.visibility === 'public' ? '公开招募中，满员或重连时暂时隐藏' : '仅凭房间码或好友邀请加入' }}
-      </p>
       <button v-if="host" class="banner gold" @click="send('game:start')" :disabled="!allReady">
         <Swords />{{ allReady ? '进入秘境' : '等待准备' }}
       </button>
@@ -544,12 +560,15 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
           <h3>一 · 入道</h3>
           <p>
             点道号下方的门派选择出战功法，各门派均从一重起步。用方向键或 WASD
-            移动，触屏拖动摇杆。靠近妖兽自动出招。
+            移动，触屏推左下角的固定摇杆，也可在空白处拖动。轻推慢走，松手停步。设置里可切换右手摇杆。
+            靠近妖兽自动出招。
           </p>
           <h3>二 · 突破</h3>
           <p>
             靠近青色灵气自动拾取。突破时点击功法或按 1、2、3
             选取，最多兼修四种主动功法。战斗不会暂停，可以收起稍后再选。
+            手机上，候选功法会排在摇杆对侧。按住摇杆，用另一只手直接点选。点「详情」查看效果和联动，
+            点「稍后」收起，再点「功法突破」继续选择。
           </p>
           <h3>三 · 同行</h3>
           <p>
@@ -629,6 +648,13 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
           >
           <label class="row">显示伤害和治疗数字<input type="checkbox" v-model="detail" /></label>
           <label class="row">环境动效<input type="checkbox" v-model="motion" /></label>
+          <label class="row">
+            省电模式 · 战场限 30 帧{{ playing ? '（下局生效）' : '' }}
+            <input type="checkbox" v-model="powerSaving" />
+          </label>
+          <label class="row touch-setting">
+            右手摇杆 · 左手选招<input type="checkbox" v-model="rightStick" />
+          </label>
           <button class="row" @click="fullscreen">全屏显示 <Maximize :size="18" /></button>
           <p v-if="playing" class="hint">对局仍在进行中</p>
           <button class="banner gold" @click="page = ''">完成</button>

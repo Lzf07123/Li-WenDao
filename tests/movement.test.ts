@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { InputStream } from '../apps/web/src/commands'
-import { direction, dragStick, stickRadius } from '../apps/web/src/controls'
+import { direction, dragStick, stickOrigin, stickRadius } from '../apps/web/src/controls'
 import { Movement } from '../apps/web/src/movement'
 import { EDGE, MID, RATE, SIZE, pace } from '../packages/game-config'
 import type { Input } from '../packages/protocol'
@@ -26,15 +26,34 @@ describe('移动输入', () => {
     expect(direction(keys, stop)).toEqual(stop)
   })
 
-  it('长拖后回拨只需越过摇杆半径，轻推保留幅度', () => {
-    const start = { x: 80, y: 560 }
-    const forward = dragStick(start, 205, 560)
-    expect(forward.joy).toEqual(right)
-    expect(forward.base.x).toBe(205 - stickRadius)
-    expect(dragStick(forward.base, 155, 560).joy.x).toBeLessThan(0)
-    const half = dragStick(start, 80, 560 - stickRadius / 2)
-    expect(half.base).toEqual(start)
-    expect(direction(new Set(), half.joy)).toEqual({ x: 0, y: -0.5 })
+  it('落指轻颤保持静止，斜推越过中心区渐进起步，回到中心停住', () => {
+    const base = { x: 80, y: 560 }
+    expect(dragStick(base, 82, 558)).toEqual(stop)
+    expect(dragStick(base, 83, 560)).toEqual(stop)
+    const light = dragStick(base, 83, 556)
+    expect(light.x).toBeGreaterThan(0)
+    expect(light.x).toBeLessThan(3 / stickRadius)
+    expect(light.y / light.x).toBeCloseTo(-4 / 3)
+    const full = dragStick(base, 160, 500)
+    expect(Math.hypot(full.x, full.y)).toBeCloseTo(1)
+    expect(dragStick(base, base.x - 2, base.y)).toEqual(stop)
+  })
+
+  it.each([21, 251])('按在固定摇杆内从圆心起算，左右布局一致（左边距 %i）', (x) => {
+    const bounds = { x, y: 501, width: 118, height: 118 }
+    const base = stickOrigin(x + 59, 560 - stickRadius / 2, bounds)
+    expect(base).toEqual({ x: x + 59, y: 560 })
+    expect(dragStick(base, x + 59, 560 - stickRadius / 2)).toEqual({ x: 0, y: -0.5 })
+  })
+
+  it('空白处落指不移动，长拖后回收仍按原点判断方向，越过原点才反向', () => {
+    const base = stickOrigin(80, 560, { x: 250, y: 500, width: 118, height: 118 })
+    expect(dragStick(base, 80, 560)).toEqual(stop)
+    expect(dragStick(base, 205, 560)).toEqual(right)
+    expect(dragStick(base, 155, 560)).toEqual(right)
+    expect(dragStick(base, 98, 560)).toEqual({ x: 0.5, y: 0 })
+    expect(dragStick(base, 80, 560)).toEqual(stop)
+    expect(dragStick(base, 44, 560)).toEqual({ x: -1, y: 0 })
   })
 })
 

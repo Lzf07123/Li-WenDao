@@ -118,6 +118,76 @@ async function checkRealm(host, mobile) {
   await host.getByText(/阵眼已点亮/).waitFor()
   await button(host, '退出秘境')
   await button(host, '确认退出')
+
+  // 同一颗种子改走商人，开局即有三选一。在摇杆保持拖动时用独立触点选招。
+  await mobile.setViewportSize({ width: 320, height: 568 })
+  await mobile.getByRole('button', { name: /秘境寻仙/ }).tap()
+  await mobile.getByLabel('秘境种子').fill('2026')
+  await button(mobile, '单人修炼')
+  await mobile.getByRole('button', { name: '投票商人' }).tap()
+  const cards = mobile.locator('.pickRow button')
+  await cards.first().waitFor()
+  assert.equal(await cards.count(), 3)
+  const stick = mobile.locator('.stick')
+  const left = await stick.boundingBox()
+  const portrait = await Promise.all((await cards.all()).map((card) => card.boundingBox()))
+  assert.ok(left.x + left.width <= portrait[0].x)
+  assert.ok(portrait.every((r) => r.y === portrait[0].y && r.width >= 44 && r.height >= 44))
+  assert.ok(portrait[2].x + portrait[2].width <= 320)
+  const description = mobile.locator('.pickRow button > span').first()
+  assert.equal(await description.isVisible(), false)
+  await mobile.getByRole('button', { name: '详情', exact: true }).tap()
+  await description.waitFor()
+  await mobile.getByRole('button', { name: '稍后', exact: true }).tap()
+  await button(mobile, '游戏设置')
+  await mobile.getByRole('checkbox', { name: /右手摇杆/ }).check()
+  await button(mobile, '完成')
+  await mobile.setViewportSize({ width: 568, height: 320 })
+  await mobile.locator('.field canvas[width="568"][height="320"]').waitFor()
+  const right = await stick.boundingBox()
+  assert.ok(right.x > 284)
+  await mobile.mouse.move(right.x + right.width / 2, right.y + right.height / 2)
+  await mobile.mouse.down()
+  await mobile.mouse.move(right.x + 10, right.y + right.height / 2)
+  assert.deepEqual(await stick.boundingBox(), right)
+  const knob = await stick.locator('i').boundingBox()
+  const centerX = right.x + right.width / 2
+  // 鼠标落点可能取整，底座布局保留亚像素。
+  assert.ok(Math.abs(knob.x + knob.width / 2 - (centerX - 36)) < 0.5)
+  await mobile.getByRole('button', { name: /功法突破/ }).tap()
+  await cards.first().waitFor()
+  assert.equal(await description.isVisible(), false)
+  const row = await mobile.locator('.pickRow').boundingBox()
+  assert.ok(row.x + row.width < 568 / 2 && row.y > 320 / 2)
+  // 模拟第二触点松开时浏览器没有合成 click，滑出按钮应取消，原地松开应展开。
+  const details = mobile.getByRole('button', { name: '详情', exact: true })
+  const box = await details.boundingBox()
+  const finger = {
+    pointerType: 'touch',
+    pointerId: 3,
+    isPrimary: false,
+    clientX: box.x + box.width / 2,
+    clientY: box.y + box.height / 2
+  }
+  await details.dispatchEvent('pointerdown', finger)
+  await details.dispatchEvent('pointerup', { ...finger, clientY: box.y - 4 })
+  assert.equal(await description.isVisible(), false)
+  await details.dispatchEvent('pointerdown', finger)
+  await details.dispatchEvent('pointerup', finger)
+  await description.waitFor()
+  await mobile.getByRole('button', { name: '简略', exact: true }).tap()
+  await cards.first().tap()
+  // 首张也可能是初始功法升到二重。
+  await mobile.locator('.known > div:nth-child(2), .known small:text-is("2")').first().waitFor()
+  assert.equal(await mobile.locator('.stick.dragging').count(), 1)
+  assert.deepEqual(await stick.locator('i').boundingBox(), knob)
+  await mobile.mouse.up()
+  assert.equal(await mobile.locator('.stick.dragging').count(), 0)
+  assert.deepEqual(await stick.boundingBox(), right)
+  const released = await stick.locator('i').boundingBox()
+  assert.equal(released.x + released.width / 2, centerX)
+  await button(mobile, '退出秘境')
+  await button(mobile, '确认退出')
 }
 async function checkPolling() {
   const page = await browser.newPage()
