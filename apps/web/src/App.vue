@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Swords,
+  Map as MapIcon,
   UsersRound,
   ScrollText,
   BookOpen,
@@ -54,6 +55,7 @@ import {
   type GameMode
 } from '../../../packages/game-config'
 import type { Journey, Visibility } from '../../../packages/protocol'
+import { realmPlans } from '../../../packages/game-core/realm'
 import {
   room,
   nickname as name,
@@ -78,6 +80,7 @@ import Loadout from './Loadout.vue'
 import Archive from './Archive.vue'
 import ReactionSummary from './ReactionSummary.vue'
 import RealmHistory from './RealmHistory.vue'
+import ReportPlayer from './ReportPlayer.vue'
 import Account from './Account.vue'
 import Party from './Party.vue'
 import { audio, sound } from './sound'
@@ -101,6 +104,23 @@ function readInvite() {
 }
 const mode = ref<GameMode>('quick')
 const seedText = ref('')
+const previewSeed = ref(0)
+const preview = computed(() => realmPlans(previewSeed.value))
+function parseSeed() {
+  if (!seedText.value) return
+  const seed = Number(seedText.value)
+  return /^\d{1,10}$/.test(seedText.value) && isSeed(seed) ? seed : null
+}
+function openMap(seed = parseSeed()) {
+  if (seed === null) return toast('秘境种子须为 0～4294967295 的整数')
+  previewSeed.value = seed ?? crypto.getRandomValues(new Uint32Array(1))[0]
+  page.value = 'map'
+}
+function useMap() {
+  seedText.value = String(previewSeed.value)
+  mode.value = 'realm'
+  page.value = ''
+}
 function journeyText(journey: Journey) {
   const seed = '种子 ' + journey.seed
   if (!journey.floors?.length) {
@@ -135,6 +155,7 @@ const personalHistory = computed(() =>
   history.value.map((r) => ({ ...r, player: r.team.find((p) => p.id === self.value) }))
 )
 const pages = {
+  map: '秘境分支图',
   party: '多人组队',
   loadout: '门派与法宝',
   archive: '修行录',
@@ -187,11 +208,8 @@ function submit(action: 'solo' | 'host' | 'party' | 'match', visibility: Visibil
     page.value = 'party'
     return
   }
-  let seed: number | undefined
-  if (mode.value === 'realm' && seedText.value) {
-    seed = Number(seedText.value)
-    if (!/^\d+$/.test(seedText.value) || !isSeed(seed)) return toast('秘境种子须为 0～4294967295 的整数')
-  }
+  const seed = mode.value === 'realm' ? parseSeed() : undefined
+  if (seed === null) return toast('秘境种子须为 0～4294967295 的整数')
   const setup = { name: id, mode: mode.value, seed, ...selection.value }
   if (action === 'match') send('room:match', setup)
   else send('room:create', { ...setup, visibility, solo: action === 'solo' })
@@ -350,17 +368,17 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
             秘境寻仙 <small>三层</small>
           </button>
         </div>
-        <label v-if="mode === 'realm'" class="seed">
-          <span>15～21 分钟</span>
+        <div v-if="mode === 'realm'" class="seed">
+          <button @click="openMap()"><MapIcon :size="16" />分支图</button>
           <input
             v-model.trim="seedText"
             inputmode="numeric"
             maxlength="10"
             aria-label="秘境种子"
-            placeholder="随机种子 · 可填数字"
+            placeholder="15～21 分钟 · 随机种子"
             @keyup.enter="submit('solo')"
           />
-        </label>
+        </div>
         <button class="banner gold" :disabled="busy" @click="submit('solo')"><Swords />单人修炼</button>
         <button class="banner" :disabled="busy" @click="submit('party')"><UsersRound />多人组队</button>
         <div class="links">
@@ -376,6 +394,9 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
       <h2>{{ room.mode === 'realm' ? '秘境寻仙' : '青云竹海' }}</h2>
       <p v-if="room.mode === 'realm'" class="hint">
         三层同行 · 投票选路 · {{ room.seed === undefined ? '随机路线' : '种子 ' + room.seed }}
+        <button v-if="room.seed !== undefined" class="text" @click="openMap(room.seed)">
+          <MapIcon :size="16" />查看分支图
+        </button>
       </p>
       <button class="copy" @click="copyRoom(room.code, '房间码')">
         房间码 <strong>{{ room.code }}</strong
@@ -473,6 +494,7 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
             .join(' · ')
         }}</small>
       </div>
+      <ReportPlayer :result="result" />
       <button class="banner gold" v-if="host" @click="send('game:again')">
         {{ room.members.length === 1 ? '再来一局' : '返回房间' }}
       </button>
@@ -491,6 +513,21 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
       >
         <button class="close" aria-label="关闭" @click="page = ''"><X /></button>
         <h2>{{ pages[page] }}</h2>
+        <template v-if="page === 'map'">
+          <p class="hint">种子 {{ previewSeed }} · 约 15～21 分钟<br />每列二选一，每层最后挑战蛟王。</p>
+          <div v-for="(floor, i) in preview" :key="i" class="record">
+            <strong>{{ realmFloors[i] }}</strong>
+            <div class="forks">
+              <span v-for="(fork, j) in floor.forks" :key="j">
+                <span v-for="k in fork" :key="k">{{ realmNodes[k] }}</span>
+              </span>
+              <span>守关</span>
+            </div>
+          </div>
+          <p class="hint">试炼需点亮阵眼。休整可复起全队，商人会用灵石换取突破。</p>
+          <button v-if="!room" class="banner gold" @click="useMap">选用此种子</button>
+          <button v-else class="text" @click="page = ''">返回房间</button>
+        </template>
         <Loadout v-if="page === 'loadout'" @close="page = ''" />
         <Archive v-if="page === 'archive'" />
         <Account v-if="page === 'account'" />
@@ -609,11 +646,15 @@ onUnmounted(() => window.removeEventListener('hashchange', readInvite))
             </div>
             {{ r.realm ? '秘境寻仙' : '青云竹海' }} · {{ r.team.length }}人 · {{ clock(r.seconds) }}
             <p v-if="r.realm" class="journey">{{ journeyText(r.realm) }}</p>
+            <button v-if="r.realm" class="text" @click="openMap(r.realm.seed)">
+              <MapIcon :size="16" />重走此境
+            </button>
             <div v-if="r.player">
               {{ sects[r.player.sect].name }}{{ r.player.relic ? ' · ' + relics[r.player.relic].name : '' }} ·
               击杀 {{ r.player.kills }} · 治疗 {{ r.player.healing }}{{ r.player.left ? ' · 已离队' : '' }}
               <ReactionSummary :player="r.player" :team="r.team" />
             </div>
+            <ReportPlayer :result="r" />
           </div>
         </template>
         <template v-if="page === 'quit'">

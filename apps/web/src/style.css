@@ -327,6 +327,30 @@ h1 em {
 .seed:focus-within {
   border-color: var(--gold);
 }
+.seed button {
+  min-height: 28px;
+}
+.forks {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  background: linear-gradient(var(--line), var(--line)) center / 90% 1px no-repeat;
+  text-align: center;
+}
+.forks > span {
+  display: grid;
+  gap: 3px;
+  padding: 4px;
+  background: var(--teal);
+  border: 1px solid #b4986266;
+  border-radius: 4px;
+}
+.forks > span:last-child {
+  color: var(--gold);
+  border-color: var(--line);
+}
 .journey {
   user-select: text;
   white-space: pre-line;
