@@ -1,17 +1,26 @@
-import { realmFloors, realmNodes, type RealmNode, type Sect } from '../game-config'
-import type { FloorReport, Result } from '../protocol'
+import { realmFloors, realmNodes, type RealmNode } from '../game-config'
+import type { FloorReport, RealmGroup, Result } from '../protocol'
 
 const branches = (Object.keys(realmNodes) as RealmNode[]).filter((k) => k !== 'guardian')
+export type RealmSample = { key: RealmGroup['key']; floors: FloorReport[]; won: boolean }
 
-// 每份结算只算一次。多人守关耗时属于整队，不能重复归到各个门派。
 export function realmStats(results: Result[]) {
-  const groups = new Map<Sect | 'party', { floors: FloorReport[]; won: boolean }[]>()
+  const samples: RealmSample[] = []
   for (const result of results) {
     if (!result.realm?.floors) continue
     const key = result.team.length === 1 ? result.team[0].sect : 'party'
-    const group = groups.get(key) ?? []
-    group.push({ floors: result.realm.floors, won: result.won })
-    groups.set(key, group)
+    samples.push({ key, floors: result.realm.floors, won: result.won })
+  }
+  return summarizeRealms(samples)
+}
+
+// 每份结算只算一次。多人守关耗时属于整队，不能重复归到各个门派。
+export function summarizeRealms(samples: RealmSample[]): RealmGroup[] {
+  const groups = new Map<RealmGroup['key'], RealmSample[]>()
+  for (const sample of samples) {
+    const group = groups.get(sample.key) ?? []
+    group.push(sample)
+    groups.set(sample.key, group)
   }
   return Array.from(groups, ([key, runs]) => {
     const floors = runs.flatMap((r) => r.floors)

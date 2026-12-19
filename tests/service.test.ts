@@ -4,7 +4,7 @@ import { io, type Socket } from 'socket.io-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { service } from '../apps/server/src/service'
 import { RATE } from '../packages/game-config'
-import type { Dashboard, Notices, PlayerReport, Profile, Result } from '../packages/protocol'
+import type { Dashboard, Journey, Notices, PlayerReport, Profile, Result } from '../packages/protocol'
 function once<E extends keyof Notices>(s: Socket, event: E) {
   return new Promise<Parameters<Notices[E]>>((resolve) => {
     s.once(event as string, (...args) => resolve(args as Parameters<Notices[E]>))
@@ -20,6 +20,11 @@ const beforeSync = vi.fn(async () => {})
 const token = randomBytes(32).toString('hex')
 const headers = { authorization: 'Bearer ' + token }
 const runs = new Map<string, Run>()
+const realmJourneys = vi.fn(async (ids: string[]) => {
+  const journeys = new Map<string, Journey>()
+  for (const r of records) if (ids.includes(r.id) && r.realm) journeys.set(r.id, r.realm)
+  return journeys
+})
 const report = vi.fn<(id: string, report: PlayerReport) => Promise<'created' | 'invalid' | 'duplicate'>>()
 const review = vi.fn(async () => true)
 const pendingReports = vi.fn(async () => 0)
@@ -33,6 +38,7 @@ beforeEach(async () => {
   beforeBind.mockReset()
   beforeSync.mockReset()
   runs.clear()
+  realmJourneys.mockReset()
   report.mockReset()
   review.mockReset()
   pendingReports.mockReset()
@@ -45,6 +51,7 @@ function createService(capacity: number, token?: string) {
     {
       track,
       runs: async (since) => [...runs.values()].filter((run) => run.started >= since),
+      realmJourneys,
       report,
       pendingReports,
       reports: async () => [],
@@ -266,6 +273,9 @@ it('秘境校验模式和种子，房主掉线撤票并移交裁决，重连和�
     floors: [{ routes: [{ choice: 'merchant', other: 'trial', automatic: false }] }]
   })
   expect((await b.send('history'))[0].realm).toEqual(result.realm)
+  const { groups } = (await dashboard()).realmStats
+  expect(groups).toMatchObject([{ key: 'party', runs: 1, wins: 0, trials: 0 }])
+  expect(groups[0].choices).toContainEqual({ node: 'merchant', chosen: 1, offered: 1 })
   await b.send('game:again')
   await c.send('room:ready', true)
   await b.send('game:start')
@@ -651,6 +661,7 @@ it('后台凭据缺失或过短时锁定，公开健康检查不泄露运营信�
   expect((await api.app.inject({ url: overview, headers: { authorization: 'Bearer wrong' } })).statusCode)
     .toBe(401)
   expect(pendingReports).not.toHaveBeenCalled()
+  expect(realmJourneys).not.toHaveBeenCalled()
 })
 
 it('举报使用连接身份，校验目标、原因及回调，后台核查拒绝越权和重复操作', async () => {
@@ -736,7 +747,55 @@ it('完局含败局，跨玩家联动按次数计，重复掉线、再战解散�
   })
   expect(d.metrics.all).toEqual(d.metrics.realm)
   expect(d.metrics.quick.started).toBe(0)
+  expect(d.realmStats.groups).toMatchObject([{ key: 'party', runs: 1 }])
+  expect(realmJourneys).toHaveBeenCalledExactlyOnceWith([records[0].id])
   expect(JSON.stringify(d)).not.toContain(a.id)
+})
+
+it('秘境对照只查近一天已结算局，按开局分队，龙虎山单人单列首层倒下与守关超时', async () => {
+  const samples = new Map<string, Journey>()
+  const add = (seed: number, floors: Journey['floors'], overrides: Partial<Run> = {}) => {
+    const id = randomUUID()
+    runs.set(id, {
+      id, started: new Date(), realm: true, sects: ['longhu'], outcome: 'lost', failure: '全队倒下',
+      disconnected: 0, saves: 0, healing: 0, assists: 0, ...overrides
+    })
+    samples.set(id, { seed, path: [], floors })
+  }
+  const cleared = { routes: [], guardian: { cleared: true, seconds: 26 } }
+  const lost = { routes: [], guardian: { cleared: false, seconds: 75 } }
+  const timeout = { failure: '守关时限已至' }
+  add(7, [{ routes: [] }])
+  add(7, [lost])
+  add(7, [cleared, { routes: [] }])
+  add(42, [cleared, lost], timeout)
+  add(42, [lost])
+  add(42, [lost], { ...timeout, sects: ['shushan'] })
+  add(7, undefined)
+  add(7, [{
+    routes: [{ choice: 'trial', other: 'rest', automatic: true }],
+    sealed: true
+  }], { sects: ['longhu', 'longhu'] })
+  const ids = [...samples.keys()]
+  add(7, [], { started: new Date(Date.now() - 86400001) })
+  add(7, [], { realm: false })
+  add(7, [], { outcome: 'abandoned' })
+  add(7, [], { outcome: 'playing' })
+  realmJourneys.mockResolvedValueOnce(samples)
+  const { groups, longhu } = (await dashboard()).realmStats
+  expect(realmJourneys).toHaveBeenCalledExactlyOnceWith(ids)
+  expect(groups).toMatchObject([
+    { key: 'longhu', runs: 5 },
+    { key: 'shushan', runs: 1 },
+    { key: 'party', runs: 1, trials: 1, sealed: 1, automatic: 1 }
+  ])
+  expect(groups[0].guardians[0]).toMatchObject({ attempts: 4, cleared: 2, average: 26 })
+  expect(groups[2].choices).toContainEqual({ node: 'trial', chosen: 0, offered: 0 })
+  expect(longhu).toEqual({
+    seed7: { runs: 3, cleared: 1, fellBefore: 1, fellDuring: 1 },
+    seed42: { runs: 2, timeouts: 1 }
+  })
+  for (const id of ids) expect(JSON.stringify(groups)).not.toContain(id)
 })
 
 it('按模式和样本量触发告警，缺失终局可见，运营写入故障不阻断战绩', async () => {

@@ -153,6 +153,23 @@ export type Metrics = {
   assists: number
   failures: Record<string, number>
 }
+export type RealmGroup = {
+  key: Sect | 'party'
+  runs: number
+  wins: number
+  trials: number
+  sealed: number
+  automatic: number
+  choices: { node: Branch; chosen: number; offered: number }[]
+  guardians: { name: string; attempts: number; cleared: number; average: number | null }[]
+}
+export type RealmComparison = {
+  groups: RealmGroup[]
+  longhu: {
+    seed7: { runs: number; cleared: number; fellBefore: number; fellDuring: number }
+    seed42: { runs: number; timeouts: number }
+  }
+}
 export type Dashboard = {
   version: string
   at: string
@@ -161,6 +178,7 @@ export type Dashboard = {
   occupied: number
   capacity: number
   metrics: Record<GameMode | 'all', Metrics>
+  realmStats: RealmComparison
   pending: number
   reports: ReportItem[]
   alerts: string[]

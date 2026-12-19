@@ -47,6 +47,15 @@ export function database(url: string) {
     runs(since: Date) {
       return client.run.findMany({ where: { started: { gte: since } } })
     },
+    async realmJourneys(ids: string[]) {
+      // 一局的分层记录在每名队员的战绩中相同，只取一份，不加载个人数据。
+      const rows = await client.$queryRaw<{ id: string; realm: Journey }[]>`
+        SELECT DISTINCT ON ("battleId") "battleId" AS id, stats->'realm' AS realm
+        FROM "Record"
+        WHERE "battleId" = ANY(${ids}::text[]) AND jsonb_typeof(stats->'realm'->'floors') = 'array'
+        ORDER BY "battleId", "playerId"`
+      return new Map(rows.map(({ id, realm }) => [id, realm]))
+    },
     async report(
       reporterId: string,
       { battle: battleId, target: targetId, reason }: PlayerReport
