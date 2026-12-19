@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef } from 'vue'
 import { ArrowLeft, CheckCircle2, Flag, LogOut, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
-import { reportReasons, sects } from '../../../packages/game-config'
+import { realmNodes, reportReasons, sects } from '../../../packages/game-config'
 import type { Dashboard, Decision, ReportItem } from '../../../packages/protocol'
 
 document.title = '问道 · 天劫 | 运营管理'
@@ -11,6 +11,12 @@ const tab = ref<keyof typeof modes>('all')
 const token = ref('')
 const data = shallowRef<Dashboard>()
 const metrics = computed(() => data.value?.metrics[tab.value])
+const groups = computed(() => {
+  const rows = data.value?.realmStats?.groups ?? []
+  return ['party', ...Object.keys(sects)].flatMap((key) => rows.filter((s) => s.key === key))
+})
+const samples = computed(() => groups.value.reduce((sum, s) => sum + s.runs, 0))
+const longhu = computed(() => data.value?.realmStats?.longhu)
 const busy = ref(false)
 const error = ref('')
 const reviewing = ref<{ id: string; decision: Decision }>()
@@ -163,6 +169,84 @@ onUnmounted(() => {
         </section>
       </div>
 
+      <section v-if="tab === 'realm' && longhu" class="realms" aria-label="秘境对照">
+        <h2>秘境对照</h2>
+        <small>
+          近 24 小时开局，已结算 {{ metrics.settled }} 局，其中 {{ samples }} 局有分层记录。多人按整队计一次。
+        </small>
+        <p v-if="!samples">暂无可对照的秘境战绩</p>
+        <template v-else>
+          <div class="comparison" role="region" aria-label="组队与各门派单人表现" tabindex="0">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">统计项目</th>
+                  <th v-for="s in groups" :key="s.key" scope="col">
+                    {{ s.key === 'party' ? '多人组队' : sects[s.key].name + ' · 单人' }}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">通关 / 结算</th>
+                  <td v-for="s in groups" :key="s.key">{{ s.wins }} / {{ s.runs }}</td>
+                </tr>
+                <tr>
+                  <th scope="row">阵眼点亮率</th>
+                  <td v-for="s in groups" :key="s.key">
+                    {{ percent(s.sealed, s.trials) }}
+                    <small v-if="s.trials">{{ s.sealed }} / {{ s.trials }}</small>
+                  </td>
+                </tr>
+              </tbody>
+              <tbody>
+                <tr v-for="(c, i) in groups[0].choices" :key="c.node">
+                  <th scope="row">{{ realmNodes[c.node] }}选中 / 候选</th>
+                  <td v-for="s in groups" :key="s.key">
+                    {{ s.choices[i].offered ? s.choices[i].chosen + ' / ' + s.choices[i].offered : '—' }}
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">已排除默认选路</th>
+                  <td v-for="s in groups" :key="s.key">{{ s.automatic }} 次</td>
+                </tr>
+              </tbody>
+              <tbody>
+                <tr v-for="(g, i) in groups[0].guardians" :key="g.name">
+                  <th scope="row">{{ g.name }}<small>守关成功 / 挑战</small></th>
+                  <td v-for="s in groups" :key="s.key">
+                    <template v-if="s.guardians[i].attempts">
+                      {{ s.guardians[i].cleared }} / {{ s.guardians[i].attempts }}
+                      <small v-if="s.guardians[i].average !== null">
+                        平均 {{ s.guardians[i].average.toFixed(1) }} 秒
+                      </small>
+                    </template>
+                    <template v-else>—</template>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <small>守关均时只计成功挑战。横线表示没有对应样本。</small>
+          <h3>龙虎山单人</h3>
+          <p>
+            <strong>种子 7</strong>
+            <template v-if="longhu.seed7.runs">
+              首层通过 {{ longhu.seed7.cleared }} / {{ longhu.seed7.runs }} 局，
+              守关前倒下 {{ longhu.seed7.fellBefore }} 局，守关中倒下 {{ longhu.seed7.fellDuring }} 局
+            </template>
+            <template v-else>暂无样本</template>
+          </p>
+          <p>
+            <strong>种子 42</strong>
+            <template v-if="longhu.seed42.runs">
+              守关超时 {{ longhu.seed42.timeouts }} / {{ longhu.seed42.runs }} 局
+            </template>
+            <template v-else>暂无样本</template>
+          </p>
+        </template>
+      </section>
+
       <h2><Flag :size="20" />举报核查</h2>
       <small>显示最早 30 条待处理与最近 10 条处理记录。核查结论仅留档，不自动处罚。</small>
       <p v-if="!data.reports.length">暂无举报</p>
@@ -313,6 +397,55 @@ b {
 }
 .line span, strong {
   color: var(--gold);
+}
+.realms {
+  margin-bottom: 28px;
+}
+.realms h3 {
+  margin-top: 16px;
+}
+.realms p {
+  margin: 6px 0;
+}
+.realms strong {
+  display: inline-block;
+  min-width: 5em;
+}
+.comparison {
+  overflow-x: auto;
+  margin: 12px 0 6px;
+  border: 1px solid #c1a97052;
+  border-radius: 5px;
+  background: #041e29b0;
+}
+table {
+  width: 100%;
+  border-spacing: 0;
+  white-space: nowrap;
+  font-size: 14px;
+}
+th, td {
+  padding: 7px 12px;
+  text-align: right;
+}
+thead th {
+  color: var(--gold);
+  background: var(--teal);
+}
+tbody th {
+  font-weight: normal;
+  background: var(--ink);
+}
+th:first-child {
+  position: sticky;
+  left: 0;
+  text-align: left;
+}
+tbody + tbody tr:first-child > * {
+  border-top: 1px solid #c1a97052;
+}
+table small {
+  display: block;
 }
 article {
   margin-top: 12px;

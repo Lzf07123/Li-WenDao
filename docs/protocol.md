@@ -52,6 +52,7 @@ HTTP GET /api/health 执行一次数据库检查，正常返回 status=ok 和规
 管理请求使用 `Authorization: Bearer <管理凭据>`，响应禁止缓存。凭据未配置或格式无效返回 503，认证失败返回 401。数据库不可用返回 503。凭据不放进链接、游戏握手或浏览器持久存储。
 
 - `GET /api/admin/overview` 返回 Dashboard，含版本、采样时间、在线人数、房间数、席位、告警、近 24 小时开局统计和举报队列。统计分为 all、quick、realm。队列提供最早 30 条待处理和最近 10 条已处理举报，包含目标当局数据，不返回举报人标识。
+- `realmStats.groups` 只包含有分层样本的组，`key` 为 party 或单人门派。每组包含局数、通关数、试炼和点亮次数、默认选路次数、各节点选中与候选次数、分层守关结果。守关均时以秒计，无成功样本时为 null。`realmStats.longhu` 单列种子 7 和 42 的[单人统计](deployment.md#运营管理)。该字段只提供汇总，不返回逐局路线或玩家标识。
 - `POST /api/admin/reports/:id` 接受 JSON 字段 decision，值为 confirmed（确认属实）或 dismissed（证据不足）。仅待处理记录可更新。成功返回 204，参数无效返回 400，记录不存在或已处理返回 409。
 
 ## 秘境选路

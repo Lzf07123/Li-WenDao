@@ -2,11 +2,21 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { Run } from '@prisma/client'
 import { isSect, RULESET_VERSION } from '../../../packages/game-config'
-import type { Dashboard, Decision, Metrics, PlayerReport, ReportItem } from '../../../packages/protocol'
+import { summarizeRealms, type RealmSample } from '../../../packages/game-core/realm-stats'
+import type {
+  Dashboard,
+  Decision,
+  Journey,
+  Metrics,
+  PlayerReport,
+  RealmComparison,
+  ReportItem
+} from '../../../packages/protocol'
 
 export interface OperationsStore {
   track(run: Run): Promise<void>
   runs(since: Date): Promise<Run[]>
+  realmJourneys(ids: string[]): Promise<Map<string, Journey>>
   report(id: string, report: PlayerReport): Promise<'invalid' | 'duplicate' | 'created'>
   pendingReports(): Promise<number>
   reports(): Promise<ReportItem[]>
@@ -60,6 +70,35 @@ function summarize(runs: Run[], active: Set<string>) {
   return metrics
 }
 
+async function compareRealms(store: OperationsStore, runs: Run[]): Promise<RealmComparison> {
+  const settled = runs.filter((r) => r.realm && (r.outcome === 'won' || r.outcome === 'lost'))
+  const seed7 = { runs: 0, cleared: 0, fellBefore: 0, fellDuring: 0 }
+  const seed42 = { runs: 0, timeouts: 0 }
+  const samples: RealmSample[] = []
+  if (!settled.length) return { groups: [], longhu: { seed7, seed42 } }
+  const journeys = await store.realmJourneys(settled.map((r) => r.id))
+  for (const run of settled) {
+    const realm = journeys.get(run.id)
+    if (!realm?.floors || !run.sects.length || !run.sects.every(isSect)) continue
+    const key = run.sects.length === 1 ? run.sects[0] : 'party'
+    samples.push({ key, floors: realm.floors, won: run.outcome === 'won' })
+    if (key !== 'longhu') continue
+    if (realm.seed === 7) {
+      seed7.runs++
+      const first = realm.floors[0]?.guardian
+      if (first?.cleared) seed7.cleared++
+      else if (run.failure === '全队倒下') {
+        if (first) seed7.fellDuring++
+        else seed7.fellBefore++
+      }
+    } else if (realm.seed === 42) {
+      seed42.runs++
+      if (run.failure === '守关时限已至') seed42.timeouts++
+    }
+  }
+  return { groups: summarizeRealms(samples), longhu: { seed7, seed42 } }
+}
+
 const hash = (value: string) => createHash('sha256').update(value).digest()
 
 export function operations(
@@ -111,7 +150,7 @@ export function operations(
       if (m.players >= 10 && m.disconnected >= m.players * 0.2) alerts.push(label + '掉线率已达 20%')
       if (m.interrupted) alerts.push(label + '存在中断或终局未记录的对局')
     }
-    return {
+    const summary = {
       ...state,
       capacity,
       metrics,
@@ -120,6 +159,7 @@ export function operations(
       at: new Date(now).toISOString(),
       version: RULESET_VERSION
     }
+    return { summary, runs }
   }
 
   // 即使无人打开后台也输出告警，持续故障仅在状态变化时记录。
@@ -128,7 +168,7 @@ export function operations(
   async function monitor() {
     let alerts: string[]
     try {
-      alerts = (await overview()).alerts
+      alerts = (await overview()).summary.alerts
     } catch {
       alerts = [...new Set([...previous, '运营统计读取失败，请检查数据库'])]
     }
@@ -150,8 +190,9 @@ export function operations(
     })
     admin.get('/api/admin/overview', async (_, reply) => {
       try {
-        const [summary, reports] = await Promise.all([overview(), store.reports()])
-        return { ...summary, reports } satisfies Dashboard
+        const [{ summary, runs }, reports] = await Promise.all([overview(), store.reports()])
+        const realmStats = await compareRealms(store, runs)
+        return { ...summary, reports, realmStats } satisfies Dashboard
       } catch {
         return reply.code(503).send({ error: '运营数据暂不可用，请检查数据库' })
       }

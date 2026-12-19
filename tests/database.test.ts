@@ -132,6 +132,9 @@ it('秘境种子与路径随整局幂等保存，两名成员回读一致', asyn
   await db.save(detailed)
   await db.save({ ...detailed, realm: result.realm })
   for (const p of g.heroes) expect(await db.history(p.id)).toEqual([detailed, result])
+  const journeys = await db.realmJourneys([result.id, detailed.id, 'missing'])
+  expect([...journeys]).toEqual([[detailed.id, detailed.realm]])
+  expect(await db.realmJourneys([result.id])).toEqual(new Map())
 })
 
 it('counts only committed personal results, once per battle, even beyond the 20 most recent', async () => {
